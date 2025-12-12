@@ -17,8 +17,13 @@ import { IconFieldModule } from 'primeng/iconfield';
 import { InputIconModule } from 'primeng/inputicon';
 import { InputTextModule } from 'primeng/inputtext';
 import { TooltipModule } from 'primeng/tooltip';
-import { Subject, takeUntil } from 'rxjs';
+import { Subject, combineLatest, takeUntil } from 'rxjs';
+import { CanvasService } from '../../services/canvas.service';
 import { Card, CardService } from '../../services/card.service';
+import { DragDropService } from '../../services/drag-drop.service';
+import { CANVAS_CONSTANTS } from '../../utils/canvas.constants';
+import { ColorUtil } from '../../utils/color.util';
+import { TableLayoutUtil } from '../../utils/table-layout.util';
 
 export type ViewMode = 'canvas' | 'table' | 'list';
 
@@ -51,46 +56,40 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   highlightedCardId: string | null = null;
   isDimmed = false;
   colorPickerVisible: { [cardId: string]: boolean } = {};
-
-  // Временная позиция для визуального отображения при перетаскивании
-  dragPreview: { cardId: string; x: number; y: number } | null = null;
+  mouseCoordinates: { x: number; y: number } | null = null;
+  isTableLayoutMode = false;
 
   private destroy$ = new Subject<void>();
-  private isDragging = false;
-  private dragOffset = { x: 0, y: 0 };
-  private draggedCard: Card | null = null;
-  private panOffset = { x: 0, y: 0 };
-  private isPanning = false;
-  private panStart = { x: 0, y: 0 };
-  private isAnimating = false;
   private panHandlers: { remove: () => void } | null = null;
-  private scale = 1;
-  private readonly MIN_SCALE = 0.5;
-  private readonly MAX_SCALE = 3;
-  private readonly SCALE_STEP = 0.1;
-
-  private readonly GRID_SIZE = 20;
-
-  // Координаты мыши для отображения
-  mouseCoordinates: { x: number; y: number } | null = null;
-
-  // Режим таблицы внутри вида "Поле"
-  isTableLayoutMode = false;
+  private panStart = { x: 0, y: 0 };
   private originalCardPositions: Map<string, { x: number; y: number }> =
     new Map();
 
   constructor(
     private cardService: CardService,
+    private canvasService: CanvasService,
+    private dragDropService: DragDropService,
     private router: Router,
     private cdr: ChangeDetectorRef
   ) {}
 
   ngOnInit(): void {
+    // Подписываемся на изменения карточек
     this.cardService.cards$
       .pipe(takeUntil(this.destroy$))
       .subscribe((cards) => {
         this.cards = cards;
         this.updateFilteredCards();
+      });
+
+    // Подписываемся на состояние canvas и drag-drop
+    combineLatest([this.canvasService.state$, this.dragDropService.state$])
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(([canvasState, dragState]) => {
+        if (this.canvas) {
+          this.canvasService.applyTransform(this.canvas.nativeElement);
+        }
+        this.cdr.detectChanges();
       });
   }
 
@@ -99,74 +98,91 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   ngOnDestroy(): void {
+    this.cleanupCanvas();
     this.destroy$.next();
     this.destroy$.complete();
   }
 
   private setupCanvas(): void {
-    // Удаляем старые обработчики, если они есть
-    if (this.panHandlers) {
-      this.panHandlers.remove();
-      this.panHandlers = null;
-    }
+    this.cleanupCanvas();
 
     if (!this.canvasContainer || this.viewMode !== 'canvas') {
       if (this.viewMode === 'canvas') {
-        setTimeout(() => {
-          if (this.canvasContainer && this.viewMode === 'canvas') {
-            this.setupCanvas();
-          }
-        }, 100);
+        setTimeout(() => this.setupCanvas(), 100);
       }
       return;
     }
 
     const container = this.canvasContainer.nativeElement;
+    this.initializeCanvasHandlers(container);
+  }
 
-    // Обработка панорамирования мышью (только при клике на фон)
+  private initializeCanvasHandlers(container: HTMLElement): void {
     const handleMouseDown = (e: MouseEvent) => {
-      if (this.viewMode !== 'canvas' || this.isAnimating) return;
-      const target = e.target as HTMLElement;
-      // Проверяем, что клик не на карточке, кнопке или внутри карточки
-      const isOnCard =
-        target.closest('.card-item') ||
-        target.closest('.table-card-item') ||
-        target.closest('.p-card') ||
-        target.closest('button') ||
-        target.closest('.p-button');
+      if (this.viewMode !== 'canvas' || this.canvasService.state.isAnimating) {
+        return;
+      }
 
-      if (e.button === 0 && !this.isDragging && !isOnCard) {
-        this.isPanning = true;
+      const target = e.target as HTMLElement;
+      const isOnCard = this.isClickOnCard(target);
+
+      if (
+        e.button === 0 &&
+        !this.dragDropService.state.isDragging &&
+        !isOnCard
+      ) {
+        this.canvasService.setPanning(true);
+        const state = this.canvasService.state;
         this.panStart = {
-          x: e.clientX - this.panOffset.x,
-          y: e.clientY - this.panOffset.y,
+          x: e.clientX - state.panOffset.x,
+          y: e.clientY - state.panOffset.y,
         };
         container.style.cursor = 'grabbing';
-        // Убираем затемнение при начале панорамирования
-        if (this.isDimmed) {
-          this.isDimmed = false;
-          this.highlightedCardId = null;
-          this.cdr.detectChanges();
-        }
+        this.clearHighlight();
         e.preventDefault();
       }
     };
 
     const handleMouseMove = (e: MouseEvent) => {
-      // Обновляем координаты мыши
       this.updateMouseCoordinates(e);
 
-      if (this.isPanning && !this.isDragging && this.viewMode === 'canvas') {
-        this.panOffset.x = e.clientX - this.panStart.x;
-        this.panOffset.y = e.clientY - this.panStart.y;
-        this.updateCanvasTransform();
+      const state = this.canvasService.state;
+      if (state.isPanning && !this.dragDropService.state.isDragging) {
+        const panOffset = {
+          x: e.clientX - this.panStart.x,
+          y: e.clientY - this.panStart.y,
+        };
+        this.canvasService.setPanOffset(panOffset.x, panOffset.y);
+      }
+
+      // Обновляем позицию при перетаскивании
+      if (this.dragDropService.state.isDragging && this.canvas) {
+        const canvasRect = this.canvas.nativeElement.getBoundingClientRect();
+        const position = this.dragDropService.updateDrag(
+          e.clientX,
+          e.clientY,
+          canvasRect,
+          (value) => this.dragDropService.snapToGrid(value)
+        );
+
+        if (position) {
+          this.cardService.updateCardPosition(
+            this.dragDropService.state.draggedCard!.id,
+            position.x,
+            position.y
+          );
+        }
       }
     };
 
     const handleMouseUp = () => {
-      if (this.isPanning) {
-        this.isPanning = false;
+      if (this.canvasService.state.isPanning) {
+        this.canvasService.setPanning(false);
         container.style.cursor = 'grab';
+      }
+
+      if (this.dragDropService.state.isDragging) {
+        this.dragDropService.endDrag();
       }
     };
 
@@ -176,31 +192,36 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     };
 
     const handleWheel = (e: WheelEvent) => {
-      if (this.viewMode !== 'canvas' || this.isAnimating) return;
+      if (this.viewMode !== 'canvas' || this.canvasService.state.isAnimating) {
+        return;
+      }
 
       e.preventDefault();
-
-      const delta = e.deltaY > 0 ? -this.SCALE_STEP : this.SCALE_STEP;
-      const newScale = Math.max(
-        this.MIN_SCALE,
-        Math.min(this.MAX_SCALE, this.scale + delta)
-      );
-
-      if (newScale === this.scale) return;
 
       const rect = container.getBoundingClientRect();
       const mouseX = e.clientX - rect.left;
       const mouseY = e.clientY - rect.top;
-      const canvasX = (mouseX - this.panOffset.x) / this.scale;
-      const canvasY = (mouseY - this.panOffset.y) / this.scale;
+      const state = this.canvasService.state;
 
-      this.scale = newScale;
-      this.panOffset.x = mouseX - canvasX * this.scale;
-      this.panOffset.y = mouseY - canvasY * this.scale;
+      // Вычисляем координаты мыши в координатах canvas до изменения масштаба
+      const canvasX = (mouseX - state.panOffset.x) / state.scale;
+      const canvasY = (mouseY - state.panOffset.y) / state.scale;
 
-      this.updateCanvasTransform();
+      // Изменяем масштаб
+      const delta =
+        e.deltaY > 0
+          ? -CANVAS_CONSTANTS.SCALE_STEP
+          : CANVAS_CONSTANTS.SCALE_STEP;
+      this.canvasService.adjustScale(delta);
+
+      // Получаем новый масштаб и корректируем panOffset
+      const newState = this.canvasService.state;
+      const newPanX = mouseX - canvasX * newState.scale;
+      const newPanY = mouseY - canvasY * newState.scale;
+      this.canvasService.setPanOffset(newPanX, newPanY);
     };
 
+    // Добавляем обработчики
     container.addEventListener('mousedown', handleMouseDown);
     container.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mousemove', handleMouseMove);
@@ -233,6 +254,13 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     };
   }
 
+  private cleanupCanvas(): void {
+    if (this.panHandlers) {
+      this.panHandlers.remove();
+      this.panHandlers = null;
+    }
+  }
+
   private updateMouseCoordinates(event: MouseEvent): void {
     if (!this.canvasContainer || !this.canvas) {
       this.mouseCoordinates = null;
@@ -243,7 +271,6 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     const container = this.canvasContainer.nativeElement;
     const containerRect = container.getBoundingClientRect();
 
-    // Проверяем, находится ли мышь внутри контейнера
     const isInsideContainer =
       event.clientX >= containerRect.left &&
       event.clientX <= containerRect.right &&
@@ -256,141 +283,66 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       return;
     }
 
-    // Вычисляем позицию мыши относительно контейнера
-    const mouseX = event.clientX - containerRect.left;
-    const mouseY = event.clientY - containerRect.top;
+    const coords = this.canvasService.getCanvasCoordinates(
+      event.clientX,
+      event.clientY,
+      containerRect
+    );
 
-    // Координата (0,0) находится в центре экрана (panOffset)
-    const canvasX = (mouseX - this.panOffset.x) / this.scale;
-    const canvasY = (mouseY - this.panOffset.y) / this.scale;
-
-    const snappedX = this.snapToGrid(canvasX);
-    const snappedY = this.snapToGrid(canvasY);
+    const snappedX = this.dragDropService.snapToGrid(coords.x);
+    const snappedY = this.dragDropService.snapToGrid(coords.y);
 
     this.mouseCoordinates = { x: snappedX, y: snappedY };
     this.cdr.detectChanges();
   }
 
-  private updateCanvasTransform(): void {
-    if (this.canvas) {
-      // Для обоих режимов координата (0,0) должна быть в центре экрана
-      this.canvas.nativeElement.style.transform = `translate(${this.panOffset.x}px, ${this.panOffset.y}px) scale(${this.scale})`;
-      this.canvas.nativeElement.style.transformOrigin = '0 0';
-    }
-  }
-
-  snapToGrid(value: number): number {
-    return Math.round(value / this.GRID_SIZE) * this.GRID_SIZE;
+  private isClickOnCard(target: HTMLElement): boolean {
+    return !!(
+      target.closest('.card-item') ||
+      target.closest('.table-card-item') ||
+      target.closest('.p-card') ||
+      target.closest('button') ||
+      target.closest('.p-button')
+    );
   }
 
   onCardMouseDown(event: MouseEvent, card: Card): void {
-    // В режиме таблицы карточки нельзя перемещать
     if (
       this.viewMode !== 'canvas' ||
-      this.isAnimating ||
+      this.canvasService.state.isAnimating ||
       this.isTableLayoutMode
-    )
-      return;
-
-    // Проверяем, заблокирована ли карточка
-    if (card.locked) {
+    ) {
       return;
     }
 
-    // Проверяем, что клик не на кнопке
-    const target = event.target as HTMLElement;
-    if (
-      target.closest('button') ||
-      target.closest('.p-button') ||
-      target.closest('.card-controls')
-    ) {
+    if (!this.dragDropService.canStartDrag(card, event.target as HTMLElement)) {
       return;
     }
 
     event.preventDefault();
     event.stopPropagation();
 
-    this.isDragging = true;
-    this.draggedCard = card;
-    this.isPanning = false; // Останавливаем панорамирование
+    this.canvasService.setPanning(false);
 
-    const canvasRect = this.canvas?.nativeElement.getBoundingClientRect();
-
-    if (canvasRect) {
-      // Рассчитываем позицию мыши в координатах canvas
-      const mouseXInCanvas =
-        (event.clientX - canvasRect.left - this.panOffset.x) / this.scale;
-      const mouseYInCanvas =
-        (event.clientY - canvasRect.top - this.panOffset.y) / this.scale;
-
-      // Offset - это разница между позицией мыши и позицией карточки в координатах canvas
-      this.dragOffset.x = mouseXInCanvas - card.x;
-      this.dragOffset.y = mouseYInCanvas - card.y;
+    if (this.canvas) {
+      const canvasRect = this.canvas.nativeElement.getBoundingClientRect();
+      this.dragDropService.startDrag(
+        card,
+        event.clientX,
+        event.clientY,
+        canvasRect
+      );
     }
-
-    document.addEventListener('mousemove', this.onMouseMove);
-    document.addEventListener('mouseup', this.onMouseUp);
   }
-
-  private onMouseMove = (event: MouseEvent): void => {
-    if (!this.isDragging || !this.draggedCard || !this.canvas) return;
-
-    const canvasRect = this.canvas.nativeElement.getBoundingClientRect();
-
-    // Рассчитываем позицию мыши в координатах canvas
-    const mouseXInCanvas =
-      (event.clientX - canvasRect.left - this.panOffset.x) / this.scale;
-    const mouseYInCanvas =
-      (event.clientY - canvasRect.top - this.panOffset.y) / this.scale;
-
-    // Новая позиция карточки = позиция мыши - offset
-    const newX = mouseXInCanvas - this.dragOffset.x;
-    const newY = mouseYInCanvas - this.dragOffset.y;
-
-    const snappedX = this.snapToGrid(newX);
-    const snappedY = this.snapToGrid(newY);
-
-    // Обновляем визуальную позицию в реальном времени
-    this.dragPreview = {
-      cardId: this.draggedCard.id,
-      x: snappedX,
-      y: snappedY,
-    };
-    this.cdr.detectChanges();
-
-    // Обновляем позицию в сервисе
-    this.cardService.updateCardPosition(
-      this.draggedCard.id,
-      snappedX,
-      snappedY
-    );
-  };
-
-  private onMouseUp = (): void => {
-    if (this.isDragging) {
-      this.isDragging = false;
-      this.draggedCard = null;
-      this.dragPreview = null;
-      this.cdr.detectChanges();
-      document.removeEventListener('mousemove', this.onMouseMove);
-      document.removeEventListener('mouseup', this.onMouseUp);
-    }
-  };
 
   setViewMode(mode: ViewMode): void {
     const previousMode = this.viewMode;
     this.viewMode = mode;
 
     if (mode === 'list') {
-      // Центрируем и сбрасываем панорамирование и масштаб для списка
-      this.panOffset = { x: 0, y: 0 };
-      this.scale = 1;
-      this.updateCanvasTransform();
-      this.isPanning = false;
-      this.mouseCoordinates = null;
+      this.resetCanvasState();
       this.isTableLayoutMode = false;
     } else if (mode === 'table') {
-      // Включаем режим таблицы внутри canvas (не переключаем viewMode)
       if (this.viewMode !== 'canvas') {
         this.viewMode = 'canvas';
       }
@@ -398,43 +350,46 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         this.arrangeCardsInTable();
       }
     } else if (mode === 'canvas') {
-      // Выключаем режим таблицы и возвращаем карточки на исходные позиции
       if (this.isTableLayoutMode) {
         this.restoreOriginalCardPositions();
       }
 
       if (previousMode !== 'canvas') {
-        const container = this.canvasContainer?.nativeElement;
-        if (container) {
-          const containerRect = container.getBoundingClientRect();
-          this.panOffset = {
-            x: containerRect.width / 2,
-            y: containerRect.height / 2,
-          };
-        } else {
-          this.panOffset = { x: 0, y: 0 };
-        }
-        this.scale = 1;
+        this.initializeCanvasPosition();
       }
-      this.updateCanvasTransform();
       setTimeout(() => {
         this.setupCanvas();
-        this.updateCanvasTransform();
       }, 0);
     }
 
-    // Обновляем координаты мыши при смене режима
     if (mode !== 'canvas') {
       this.mouseCoordinates = null;
     }
   }
 
+  private resetCanvasState(): void {
+    this.canvasService.reset();
+    this.mouseCoordinates = null;
+  }
+
+  private initializeCanvasPosition(): void {
+    const container = this.canvasContainer?.nativeElement;
+    if (container) {
+      const containerRect = container.getBoundingClientRect();
+      this.canvasService.setPanOffset(
+        containerRect.width / 2,
+        containerRect.height / 2
+      );
+    } else {
+      this.canvasService.setPanOffset(0, 0);
+    }
+    this.canvasService.setScale(CANVAS_CONSTANTS.DEFAULT_SCALE);
+  }
+
   private arrangeCardsInTable(): void {
-    // Сохраняем исходные позиции
     this.cards.forEach((card) => {
       this.originalCardPositions.set(card.id, { x: card.x, y: card.y });
     });
-
     this.isTableLayoutMode = true;
     this.cdr.detectChanges();
   }
@@ -459,15 +414,11 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   onSearchInput(): void {
     this.updateFilteredCards();
 
-    // Если поле поиска пустое, убираем подсветку
     if (!this.searchQuery.trim()) {
-      this.highlightedCardId = null;
-      this.isDimmed = false;
-      this.cdr.detectChanges();
+      this.clearHighlight();
       return;
     }
 
-    // Если мы в режиме canvas, выполняем поиск и центрирование
     if (this.viewMode === 'canvas') {
       this.onSearch();
     }
@@ -475,63 +426,47 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
   onSearch(): void {
     if (!this.searchQuery.trim()) {
-      // Очищаем подсветку при очистке поиска
-      this.highlightedCardId = null;
-      this.isDimmed = false;
-      this.cdr.detectChanges();
+      this.clearHighlight();
       return;
     }
 
     const card = this.cardService.findCardByTitle(this.searchQuery);
     if (card && this.viewMode === 'canvas') {
-      // Устанавливаем подсветку найденной карточки
-      this.highlightedCardId = card.id;
-      this.isDimmed = true;
-      this.cdr.detectChanges();
-
-      // Перемещаем поле к карточке (центрируем карточку)
-      const container = this.canvasContainer?.nativeElement;
-      if (container && this.canvas) {
-        const containerRect = container.getBoundingClientRect();
-        const centerX = containerRect.width / 2;
-        const centerY = containerRect.height / 2;
-
-        // Центрируем карточку в видимой области с плавной анимацией
-        // Координата 0,0 должна быть в центре экрана, поэтому panOffset = center - cardPosition
-        const targetX = centerX - card.x * this.scale;
-        const targetY = centerY - card.y * this.scale;
-
-        // Плавная анимация перемещения
-        const startX = this.panOffset.x;
-        const startY = this.panOffset.y;
-        const duration = 500; // мс
-        const startTime = Date.now();
-
-        this.isAnimating = true;
-
-        const animate = () => {
-          const elapsed = Date.now() - startTime;
-          const progress = Math.min(elapsed / duration, 1);
-          const ease = 1 - Math.pow(1 - progress, 3); // easing функция
-
-          this.panOffset.x = startX + (targetX - startX) * ease;
-          this.panOffset.y = startY + (targetY - startY) * ease;
-          this.updateCanvasTransform();
-
-          if (progress < 1) {
-            requestAnimationFrame(animate);
-          } else {
-            this.isAnimating = false;
-          }
-        };
-
-        animate();
-      }
+      this.highlightCard(card);
+      this.centerOnCard(card);
     } else {
-      // Если карточка не найдена, убираем подсветку
-      this.highlightedCardId = null;
-      this.isDimmed = false;
-      this.cdr.detectChanges();
+      this.clearHighlight();
+    }
+  }
+
+  private highlightCard(card: Card): void {
+    this.highlightedCardId = card.id;
+    this.isDimmed = true;
+    this.cdr.detectChanges();
+  }
+
+  private clearHighlight(): void {
+    this.highlightedCardId = null;
+    this.isDimmed = false;
+    this.cdr.detectChanges();
+  }
+
+  private centerOnCard(card: Card): void {
+    const container = this.canvasContainer?.nativeElement;
+    if (container && this.canvas) {
+      const containerRect = container.getBoundingClientRect();
+      this.canvasService.animateToPosition(
+        card.x,
+        card.y,
+        containerRect.width,
+        containerRect.height,
+        (x, y) => {
+          this.canvasService.setPanOffset(x, y);
+          if (this.canvas) {
+            this.canvasService.applyTransform(this.canvas.nativeElement);
+          }
+        }
+      );
     }
   }
 
@@ -539,64 +474,65 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     if (card.route) {
       this.router.navigate([card.route]);
     } else {
-      // Если маршрут не указан, используем id карточки
       this.router.navigate(['/card', card.id]);
     }
   }
 
   getCardStyle(card: Card): any {
-    if (this.viewMode === 'canvas') {
-      const isHighlighted = this.highlightedCardId === card.id;
-      const isDimmed = this.isDimmed && !isHighlighted;
+    if (this.viewMode !== 'canvas') {
+      return {};
+    }
 
-      // Если карточка перетаскивается, используем визуальную позицию
-      if (this.dragPreview && this.dragPreview.cardId === card.id) {
-        return {
-          position: 'absolute',
-          left: `${this.dragPreview.x}px`,
-          top: `${this.dragPreview.y}px`,
-          cursor: card.locked ? 'not-allowed' : 'move',
-          opacity: 0.8,
-          zIndex: 1000,
-          transition: 'none',
-        };
-      }
+    const isHighlighted = this.highlightedCardId === card.id;
+    const isDimmed = this.isDimmed && !isHighlighted;
+    const dragState = this.dragDropService.state;
 
-      // Если включен режим таблицы, используем позиции таблицы
-      let cardX = card.x;
-      let cardY = card.y;
-
-      if (this.isTableLayoutMode) {
-        const cardsToArrange =
-          this.filteredCards.length > 0 ? this.filteredCards : this.cards;
-        const cardIndex = cardsToArrange.findIndex((c) => c.id === card.id);
-        if (cardIndex !== -1) {
-          const tablePosition = this.getTableCardPosition(
-            cardIndex,
-            cardsToArrange.length
-          );
-          cardX = tablePosition.x;
-          cardY = tablePosition.y;
-        }
-      }
-
+    // Если карточка перетаскивается, используем визуальную позицию
+    if (dragState.dragPreview && dragState.dragPreview.cardId === card.id) {
       return {
         position: 'absolute',
-        left: `${cardX}px`,
-        top: `${cardY}px`,
-        cursor: this.isTableLayoutMode || card.locked ? 'default' : 'move',
-        opacity: isDimmed ? 0.3 : 1,
-        transition: this.isDragging
-          ? 'none'
-          : 'left 0.5s cubic-bezier(0.4, 0, 0.2, 1), top 0.5s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s',
-        zIndex: isHighlighted ? 100 : 10,
+        left: `${dragState.dragPreview.x}px`,
+        top: `${dragState.dragPreview.y}px`,
+        cursor: card.locked ? 'not-allowed' : 'move',
+        opacity: 0.8,
+        zIndex: 1000,
+        transition: 'none',
       };
     }
-    return {};
+
+    // Вычисляем позицию карточки
+    let cardX = card.x;
+    let cardY = card.y;
+
+    if (this.isTableLayoutMode) {
+      const cardsToArrange =
+        this.filteredCards.length > 0 ? this.filteredCards : this.cards;
+      const cardIndex = cardsToArrange.findIndex((c) => c.id === card.id);
+      if (cardIndex !== -1) {
+        const tablePosition = TableLayoutUtil.getTableCardPosition(
+          cardIndex,
+          cardsToArrange.length
+        );
+        cardX = tablePosition.x;
+        cardY = tablePosition.y;
+      }
+    }
+
+    return {
+      position: 'absolute',
+      left: `${cardX}px`,
+      top: `${cardY}px`,
+      cursor: this.isTableLayoutMode || card.locked ? 'default' : 'move',
+      opacity: isDimmed ? 0.3 : 1,
+      transition: dragState.isDragging
+        ? 'none'
+        : 'left 0.5s cubic-bezier(0.4, 0, 0.2, 1), top 0.5s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s',
+      zIndex: isHighlighted ? 100 : 10,
+    };
   }
 
   getTableCardStyle(card: Card, index: number, totalCards: number): any {
-    const position = this.getTableCardPosition(index, totalCards);
+    const position = TableLayoutUtil.getTableCardPosition(index, totalCards);
     return {
       position: 'absolute',
       left: `${position.x}px`,
@@ -625,31 +561,6 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     return this.cards;
   }
 
-  getTableCardPosition(
-    index: number,
-    totalCards: number
-  ): { x: number; y: number } {
-    const cardWidth = 200;
-    const cardHeight = 180;
-    const gap = 20;
-
-    const cols = Math.ceil(Math.sqrt(totalCards * 1.5));
-    const col = index % cols;
-    const row = Math.floor(index / cols);
-    const rows = Math.ceil(totalCards / cols);
-    const totalWidth = cols * cardWidth + (cols - 1) * gap;
-    const totalHeight = rows * cardHeight + (rows - 1) * gap;
-    const cardX = col * (cardWidth + gap);
-    const cardY = row * (cardHeight + gap);
-    const centerX = -totalWidth / 2 + cardWidth / 2;
-    const centerY = -totalHeight / 2 + cardHeight / 2;
-
-    return {
-      x: centerX + cardX,
-      y: centerY + cardY,
-    };
-  }
-
   toggleCardLock(card: Card, event: Event): void {
     event.stopPropagation();
     const updatedCard = { ...card, locked: !card.locked };
@@ -657,75 +568,34 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   onColorChange(card: Card, event: any): void {
-    if (event && event.originalEvent) {
+    if (event?.originalEvent) {
       event.originalEvent.stopPropagation();
     }
 
-    // Обрабатываем разные форматы события colorpicker
-    let color: string;
-    if (typeof event === 'string') {
-      // Если это строка (из ngModelChange)
-      color = event;
-    } else if (event && typeof event === 'object') {
-      // Если это объект события
-      if (event.value) {
-        color = event.value;
-      } else if (event.hex) {
-        color = event.hex;
-      } else if (event.rgb) {
-        // Конвертируем RGB в hex
-        const r = event.rgb.r.toString(16).padStart(2, '0');
-        const g = event.rgb.g.toString(16).padStart(2, '0');
-        const b = event.rgb.b.toString(16).padStart(2, '0');
-        color = `#${r}${g}${b}`;
-      } else {
-        color = card.color || '#ffffff';
-      }
-    } else {
-      color = card.color || '#ffffff';
-    }
-
-    // Обновляем карточку
-    const updatedCard = { ...card, color: color };
+    const color = ColorUtil.extractColorFromEvent(
+      event,
+      card.color || '#ffffff'
+    );
+    const updatedCard = { ...card, color };
     this.cardService.updateCard(updatedCard);
-
-    // Обновляем локальный массив карточек
-    this.cards = this.cards.map((c) => (c.id === card.id ? updatedCard : c));
     this.updateFilteredCards();
     this.cdr.detectChanges();
   }
 
-  // Вычисляет контрастный цвет текста на основе цвета фона
-  getContrastTextColor(backgroundColor: string): string {
-    if (!backgroundColor) return '#000000';
-
-    // Удаляем # если есть
-    const hex = backgroundColor.replace('#', '');
-
-    // Конвертируем в RGB
-    const r = parseInt(hex.substr(0, 2), 16);
-    const g = parseInt(hex.substr(2, 2), 16);
-    const b = parseInt(hex.substr(4, 2), 16);
-
-    // Вычисляем яркость по формуле W3C
-    const brightness = (r * 299 + g * 587 + b * 114) / 1000;
-
-    // Возвращаем черный или белый в зависимости от яркости
-    return brightness > 128 ? '#000000' : '#ffffff';
-  }
-
   getCardTextColor(card: Card): string {
     const bgColor = this.getCardBackgroundColor(card);
-    return this.getContrastTextColor(bgColor);
+    return ColorUtil.getContrastTextColor(bgColor);
   }
 
   toggleColorPicker(card: Card, event: Event): void {
     event.stopPropagation();
     const isVisible = this.colorPickerVisible[card.id];
+
     // Закрываем все остальные colorpicker
     Object.keys(this.colorPickerVisible).forEach((key) => {
       this.colorPickerVisible[key] = false;
     });
+
     // Открываем/закрываем текущий
     this.colorPickerVisible[card.id] = !isVisible;
     this.cdr.detectChanges();
