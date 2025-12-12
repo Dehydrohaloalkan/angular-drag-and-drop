@@ -1,0 +1,385 @@
+.main-container {
+  width: 100%;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+.search-bar {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  width: 400px;
+
+  .search-input {
+    width: 100%;
+  }
+}
+
+.view-controls {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 1000;
+  display: flex;
+  gap: 10px;
+
+  ::ng-deep .p-button {
+    border-radius: 4px;
+    text-transform: none;
+    font-weight: 500;
+    transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1),
+      box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    background: #ffffff !important;
+    border: 1px solid rgba(0, 0, 0, 0.12) !important;
+
+    &.active {
+      background: var(--primary-color) !important;
+      border-color: var(--primary-color) !important;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+      color: white !important;
+    }
+
+    &:not(.active):hover {
+      background: rgba(0, 0, 0, 0.04) !important;
+    }
+  }
+}
+
+// Представление: Бесконечное поле
+.canvas-container {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+  background: #f5f5f5;
+  cursor: grab;
+  user-select: none;
+  animation: fadeIn 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
+.canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 200%;
+  min-height: 200%;
+}
+
+.grid-background {
+  position: absolute;
+  top: -10000px;
+  left: -10000px;
+  width: 20000px;
+  height: 20000px;
+  background-image: linear-gradient(to right, #e0e0e0 1px, transparent 1px),
+    linear-gradient(to bottom, #e0e0e0 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: 10000px 10000px;
+  pointer-events: none;
+}
+
+.card-item,
+.table-card-item {
+  z-index: 10;
+  user-select: none;
+
+  ::ng-deep .p-card {
+    width: 200px;
+    min-height: 150px;
+    // Material UI стиль
+    border-radius: 4px;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.08);
+    transition: box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.3s ease;
+    background: #ffffff;
+    border: none;
+
+    &:hover {
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.12), 0 2px 4px rgba(0, 0, 0, 0.08);
+      transform: translateY(-2px);
+    }
+
+    .p-card-header {
+      padding: 12px 16px !important;
+      font-size: 16px !important;
+      font-weight: 500 !important;
+      color: inherit !important;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.12) !important;
+      display: block !important;
+      visibility: visible !important;
+      opacity: 1 !important;
+      height: auto !important;
+      min-height: auto !important;
+      margin: 0 !important;
+
+      * {
+        color: inherit !important;
+      }
+    }
+
+    .p-card-title {
+      padding: 12px 16px !important;
+      font-size: 16px !important;
+      font-weight: 500 !important;
+      color: inherit !important;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.12) !important;
+      display: block !important;
+      visibility: visible !important;
+      opacity: 1 !important;
+      height: auto !important;
+      min-height: auto !important;
+      margin: 0 !important;
+    }
+
+    .p-card-body {
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      position: relative;
+      min-height: 80px;
+      padding-bottom: 60px; // Место для кнопок управления
+    }
+
+    .p-card-content {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+    }
+
+    .card-controls {
+      position: absolute;
+      bottom: 8px;
+      left: 8px;
+      display: flex;
+      gap: 6px;
+      z-index: 100;
+      align-items: center;
+
+      ::ng-deep .p-button {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        min-width: 32px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+        flex-shrink: 0;
+      }
+    }
+
+    .color-picker-popup {
+      position: absolute;
+      bottom: 40px;
+      left: 0;
+      z-index: 10000;
+      background: white;
+      border-radius: 4px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+      padding: 8px;
+
+      ::ng-deep .p-colorpicker {
+        width: 200px;
+
+        .p-colorpicker-panel {
+          position: relative !important;
+        }
+      }
+    }
+
+    // Кнопка "Перейти" не должна перекрывать элементы управления
+    .p-card-body > .p-button:not(.card-controls .p-button) {
+      align-self: flex-start;
+      margin-top: auto;
+    }
+
+    .p-button {
+      border-radius: 4px;
+      text-transform: none;
+      font-weight: 500;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+      transition: box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+      &:hover {
+        box-shadow: 0 3px 6px rgba(0, 0, 0, 0.16), 0 3px 6px rgba(0, 0, 0, 0.23);
+      }
+    }
+  }
+
+  &.highlighted {
+    animation: pulseScale 1.5s ease-in-out infinite;
+
+    ::ng-deep .p-card {
+      box-shadow: 0 4px 12px rgba(25, 118, 210, 0.4),
+        0 2px 6px rgba(25, 118, 210, 0.3);
+      border: 2px solid rgba(25, 118, 210, 0.5);
+    }
+  }
+}
+
+@keyframes pulseScale {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+// Представление: Таблица (на том же поле)
+.table-canvas {
+  cursor: grab;
+  user-select: none;
+  overflow: hidden;
+
+  &:active {
+    cursor: grabbing;
+  }
+
+  .table-view-content {
+    position: relative;
+    left: 0px;
+    top: 0px;
+    width: 20000px;
+    height: 20000px;
+    animation: fadeInScale 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    will-change: transform;
+    overflow: hidden;
+  }
+
+  // Сетка для таблицы должна быть такой же как для canvas
+  .table-view-content .grid-background {
+    position: absolute;
+    top: -10000px;
+    left: -10000px;
+    width: 20000px;
+    height: 20000px;
+    background-image: linear-gradient(to right, #e0e0e0 1px, transparent 1px),
+      linear-gradient(to bottom, #e0e0e0 1px, transparent 1px);
+    background-size: 20px 20px;
+    background-position: 10000px 10000px;
+    pointer-events: none;
+  }
+
+  .table-card-item {
+    user-select: none;
+    pointer-events: auto;
+  }
+
+  .empty-state-table {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    padding: 48px;
+    text-align: center;
+    color: rgba(0, 0, 0, 0.6);
+    font-size: 14px;
+  }
+}
+
+// Отображение координат мыши
+.mouse-coordinates {
+  position: fixed;
+  bottom: 20px;
+  left: 20px;
+  background: rgba(0, 0, 0, 0.7);
+  color: white;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-family: "Courier New", monospace;
+  font-size: 12px;
+  z-index: 10000;
+  pointer-events: none;
+  user-select: none;
+}
+
+@keyframes fadeInScale {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+// Представление: Список
+.list-view {
+  flex: 1;
+  overflow: auto;
+  padding: 80px 20px 20px;
+  background: #f5f5f5;
+  animation: fadeIn 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  .list-container {
+    max-width: 1200px;
+    margin: 0 auto;
+    background: white;
+    border-radius: 4px;
+    overflow: hidden;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+
+  .list-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+    transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+
+    &:hover {
+      background: rgba(0, 0, 0, 0.04);
+    }
+
+    &:last-child {
+      border-bottom: none;
+    }
+
+    .list-item-title {
+      flex: 1;
+      font-size: 14px;
+      color: rgba(0, 0, 0, 0.87);
+      font-weight: 400;
+    }
+
+    ::ng-deep .p-button {
+      border-radius: 4px;
+      text-transform: none;
+      font-weight: 500;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+      transition: box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+      &:hover {
+        box-shadow: 0 3px 6px rgba(0, 0, 0, 0.16), 0 3px 6px rgba(0, 0, 0, 0.23);
+      }
+    }
+  }
+
+  .empty-state {
+    padding: 48px;
+    text-align: center;
+    color: rgba(0, 0, 0, 0.6);
+    font-size: 14px;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

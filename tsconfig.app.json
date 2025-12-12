@@ -3,7 +3,9 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "outDir": "./out-tsc/app",
-    "types": []
+    "types": [],
+    "moduleResolution": "bundler",
+    "resolvePackageJsonExports": true
   },
   "files": [
     "src/main.ts"

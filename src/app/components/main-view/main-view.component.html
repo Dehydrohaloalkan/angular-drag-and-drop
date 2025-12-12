@@ -1,0 +1,129 @@
+<div class="main-container">
+  <!-- Поиск -->
+  <div class="search-bar">
+    <p-iconfield>
+      <p-inputicon class="pi pi-search" />
+      <input
+        type="text"
+        pInputText
+        [(ngModel)]="searchQuery"
+        (input)="onSearchInput()"
+        (keyup.enter)="onSearch()"
+        placeholder="Поиск карточки..."
+        class="search-input"
+      />
+    </p-iconfield>
+  </div>
+
+  <!-- Кнопки переключения представлений -->
+  <div class="view-controls">
+    <p-button
+      [label]="'Поле'"
+      [icon]="'pi pi-th-large'"
+      (onClick)="setViewMode('canvas')"
+      [class.active]="viewMode === 'canvas' && !isTableLayoutMode"
+    ></p-button>
+    <p-button
+      [label]="'Таблица'"
+      [icon]="'pi pi-table'"
+      (onClick)="setViewMode('table')"
+      [class.active]="viewMode === 'canvas' && isTableLayoutMode"
+    ></p-button>
+    <p-button
+      [label]="'Список'"
+      [icon]="'pi pi-list'"
+      (onClick)="setViewMode('list')"
+      [class.active]="viewMode === 'list'"
+    ></p-button>
+  </div>
+
+  <!-- Представление: Бесконечное поле -->
+  @if (viewMode === 'canvas') {
+  <div class="canvas-container" #canvasContainer>
+    <div class="canvas" #canvas>
+      <div class="grid-background"></div>
+      @for (card of cards; track card.id) {
+      <div
+        [class]="getCardClass(card)"
+        [style]="getCardStyle(card)"
+        (mousedown)="onCardMouseDown($event, card)"
+      >
+        <p-card
+          [header]="card.title"
+          [style]="{
+            'background-color': getCardBackgroundColor(card),
+            color: getCardTextColor(card)
+          }"
+        >
+          <p-button
+            label="Перейти"
+            icon="pi pi-arrow-right"
+            (onClick)="navigateToCard(card)"
+            styleClass="p-button-sm"
+          ></p-button>
+          <div class="card-controls">
+            <p-button
+              [icon]="card.locked ? 'pi pi-lock' : 'pi pi-lock-open'"
+              (onClick)="toggleCardLock(card, $event)"
+              [class]="card.locked ? 'p-button-danger' : 'p-button-secondary'"
+              styleClass="p-button-sm p-button-text"
+              [pTooltip]="card.locked ? 'Разблокировать' : 'Заблокировать'"
+              pTooltipPosition="top"
+            ></p-button>
+            <p-button
+              icon="pi pi-pencil"
+              (onClick)="toggleColorPicker(card, $event)"
+              styleClass="p-button-sm p-button-text"
+              [pTooltip]="'Выбрать цвет'"
+              pTooltipPosition="top"
+              [attr.data-card-id]="card.id"
+            ></p-button>
+            @if (isColorPickerVisible(card)) {
+            <div class="color-picker-popup" (click)="$event.stopPropagation()">
+              <p-colorpicker
+                [ngModel]="card.color"
+                (ngModelChange)="onColorChange(card, $event)"
+                (onSelect)="onColorChange(card, $event)"
+                [inline]="true"
+                [style]="{ width: '200px' }"
+              ></p-colorpicker>
+            </div>
+            }
+          </div>
+        </p-card>
+      </div>
+      }
+    </div>
+  </div>
+  }
+
+  <!-- Представление: Список -->
+  @if (viewMode === 'list') {
+  <div class="list-view">
+    <div class="list-container">
+      @for (card of getCardsForView(); track card.id) {
+      <div class="list-item">
+        <span class="list-item-title">{{ card.title }}</span>
+        <p-button
+          label="Перейти"
+          icon="pi pi-arrow-right"
+          (onClick)="navigateToCard(card)"
+          styleClass="p-button-sm"
+        ></p-button>
+      </div>
+      } @if (getCardsForView().length === 0) {
+      <div class="empty-state">
+        <p>Карточки не найдены</p>
+      </div>
+      }
+    </div>
+  </div>
+  }
+
+  <!-- Отображение координат мыши -->
+  @if (viewMode === 'canvas' && mouseCoordinates) {
+  <div class="mouse-coordinates">
+    X: {{ mouseCoordinates.x }}, Y: {{ mouseCoordinates.y }}
+  </div>
+  }
+</div>
