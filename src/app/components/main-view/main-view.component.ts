@@ -26,13 +26,36 @@ import { CANVAS_CONSTANTS, CARD_CONSTANTS } from '../../utils/canvas.constants';
 import { ColorUtil } from '../../utils/color.util';
 import { TableLayoutUtil } from '../../utils/table-layout.util';
 
-export type ViewMode = 'canvas' | 'table' | 'list';
+export type ViewMode = 'canvas' | 'table' | 'list' | 'bubbles';
+
+// Интерфейс для пузыря
+interface Bubble {
+  cardId: string;
+  x: number;
+  y: number;
+  vx: number; // скорость по X
+  vy: number; // скорость по Y
+  radius: number; // радиус пузыря
+  color: string;
+  deformationX: number; // деформация по X (0-1)
+  deformationY: number; // деформация по Y (0-1)
+  deformationAngle: number; // угол деформации в радианах
+}
 
 // Константы для оптимизации
 const ANIMATION_DELAY_PER_CARD = 20;
 const SORT_ANIMATION_DURATION = 600;
 const CANVAS_INIT_DELAY = 50;
 const CANVAS_SETUP_DELAY = 10;
+
+// Константы для пузырей
+const BUBBLE_MIN_RADIUS = 40;
+const BUBBLE_MAX_RADIUS = 80;
+const BUBBLE_MIN_SPEED = 0.5;
+const BUBBLE_MAX_SPEED = 2;
+const BUBBLE_COLLISION_DAMPING = 0.9;
+const BUBBLE_DEFORMATION_AMOUNT = 0.3; // Максимальная деформация (30%)
+const BUBBLE_DEFORMATION_DECAY = 0.95; // Скорость восстановления формы (0.95 = быстрое восстановление)
 
 @Component({
   selector: 'app-main-view',
@@ -76,6 +99,12 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   // Навигация стрелками
   selectedCardId: string | null = null;
 
+  // Режим пузырей
+  private bubbles: Map<string, Bubble> = new Map();
+  private animationFrameId: number | null = null;
+  private containerWidth = 0;
+  private containerHeight = 0;
+
   private destroy$ = new Subject<void>();
   private panHandlers: { remove: () => void } | null = null;
   private panStart = { x: 0, y: 0 };
@@ -105,6 +134,13 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
           this.sortedCards = [];
         }
         this.updateFilteredCards();
+
+        // Если режим пузырей активен, обновляем пузыри
+        if (this.viewMode === 'bubbles') {
+          requestAnimationFrame(() => {
+            this.initializeBubbles();
+          });
+        }
       });
 
     // Подписываемся на состояние canvas и drag-drop
@@ -153,11 +189,17 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   ngAfterViewInit(): void {
     requestAnimationFrame(() => {
       this.setupCanvas();
+      // Если режим пузырей уже установлен, инициализируем их
+      if (this.viewMode === 'bubbles') {
+        this.initializeBubbles();
+        this.startBubbleAnimation();
+      }
     });
   }
 
   ngOnDestroy(): void {
     this.cleanupCanvas();
+    this.stopBubbleAnimation();
 
     // Удаляем обработчик Ctrl+F
     if (this.ctrlFHandler) {
@@ -471,12 +513,14 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       if (wasTableMode) {
         this.restoreOriginalCardPositions();
       }
+      this.stopBubbleAnimation();
       this.resetCanvasState();
       this.isTableLayoutMode = false;
       this.sortOrder = null;
       this.sortedCards = [];
       this.viewMode = mode;
     } else if (mode === 'table') {
+      this.stopBubbleAnimation();
       this.viewMode = 'canvas';
       if (!this.isTableLayoutMode) {
         this.arrangeCardsInTable();
@@ -486,6 +530,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       if (wasTableMode) {
         this.restoreOriginalCardPositions();
       }
+      this.stopBubbleAnimation();
       this.viewMode = mode;
 
       // Сбрасываем координаты мыши при переключении на canvas
@@ -511,6 +556,19 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
           this.setupCanvas();
         });
       }
+    } else if (mode === 'bubbles') {
+      // Останавливаем анимацию пузырей при выходе из других режимов
+      if (previousMode !== 'bubbles') {
+        this.stopBubbleAnimation();
+      }
+      this.viewMode = mode;
+      this.mouseCoordinates = null;
+
+      // Инициализируем пузыри
+      requestAnimationFrame(() => {
+        this.initializeBubbles();
+        this.startBubbleAnimation();
+      });
     }
 
     if (mode !== 'canvas') {
@@ -654,7 +712,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       return;
     }
 
-    if (this.viewMode === 'canvas') {
+    if (this.viewMode === 'canvas' || this.viewMode === 'bubbles') {
       this.onSearch();
     }
   }
@@ -673,6 +731,19 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       // В режиме таблицы также подсвечиваем и центрируем карточку
       this.highlightCard(card);
       this.centerOnCard(card);
+    } else if (card && this.viewMode === 'bubbles') {
+      // В режиме пузырей подсвечиваем найденный пузырь
+      this.highlightCard(card);
+      // Центрируем на пузыре (опционально, можно добавить плавную прокрутку)
+      const bubble = this.bubbles.get(card.id);
+      if (bubble && this.canvasContainer) {
+        const container = this.canvasContainer.nativeElement;
+        container.scrollTo({
+          left: bubble.x - container.offsetWidth / 2,
+          top: bubble.y - container.offsetHeight / 2,
+          behavior: 'smooth',
+        });
+      }
     } else {
       this.clearHighlight();
     }
@@ -1187,6 +1258,296 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
           });
         }
       }, 10);
+    }
+  }
+
+  // ========== Методы для режима пузырей ==========
+
+  private initializeBubbles(): void {
+    if (!this.canvasContainer) return;
+
+    const container = this.canvasContainer.nativeElement;
+    this.containerWidth = container.offsetWidth || window.innerWidth;
+    this.containerHeight = container.offsetHeight || window.innerHeight;
+
+    this.bubbles.clear();
+
+    this.cards.forEach((card) => {
+      const radius =
+        BUBBLE_MIN_RADIUS +
+        Math.random() * (BUBBLE_MAX_RADIUS - BUBBLE_MIN_RADIUS);
+      const speed =
+        BUBBLE_MIN_SPEED +
+        Math.random() * (BUBBLE_MAX_SPEED - BUBBLE_MIN_SPEED);
+      const angle = Math.random() * Math.PI * 2;
+
+      // Начальная позиция случайная, но в пределах экрана
+      const x = radius + Math.random() * (this.containerWidth - radius * 2);
+      const y = radius + Math.random() * (this.containerHeight - radius * 2);
+
+      this.bubbles.set(card.id, {
+        cardId: card.id,
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        radius,
+        color: card.color || '#b4d4e5',
+        deformationX: 0,
+        deformationY: 0,
+        deformationAngle: 0,
+      });
+    });
+  }
+
+  private startBubbleAnimation(): void {
+    if (this.animationFrameId !== null) return;
+
+    const animate = () => {
+      if (this.viewMode !== 'bubbles') {
+        this.stopBubbleAnimation();
+        return;
+      }
+
+      this.updateBubbles();
+      this.cdr.markForCheck();
+      this.animationFrameId = requestAnimationFrame(animate);
+    };
+
+    this.animationFrameId = requestAnimationFrame(animate);
+  }
+
+  private stopBubbleAnimation(): void {
+    if (this.animationFrameId !== null) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = null;
+    }
+  }
+
+  private updateBubbles(): void {
+    if (!this.canvasContainer) return;
+
+    const container = this.canvasContainer.nativeElement;
+    this.containerWidth = container.offsetWidth || window.innerWidth;
+    this.containerHeight = container.offsetHeight || window.innerHeight;
+
+    const bubblesArray = Array.from(this.bubbles.values());
+
+    // Обновляем позиции и обрабатываем столкновения со стенами
+    bubblesArray.forEach((bubble) => {
+      // Обновляем позицию
+      bubble.x += bubble.vx;
+      bubble.y += bubble.vy;
+
+      // Постепенно восстанавливаем форму пузыря
+      bubble.deformationX *= BUBBLE_DEFORMATION_DECAY;
+      bubble.deformationY *= BUBBLE_DEFORMATION_DECAY;
+
+      // Если деформация очень мала, сбрасываем её
+      if (Math.abs(bubble.deformationX) < 0.01) bubble.deformationX = 0;
+      if (Math.abs(bubble.deformationY) < 0.01) bubble.deformationY = 0;
+
+      // Столкновение со стенами
+      if (
+        bubble.x - bubble.radius <= 0 ||
+        bubble.x + bubble.radius >= this.containerWidth
+      ) {
+        bubble.vx = -bubble.vx;
+        bubble.x = Math.max(
+          bubble.radius,
+          Math.min(this.containerWidth - bubble.radius, bubble.x)
+        );
+        // Деформация при столкновении с вертикальной стеной (левая/правая)
+        // Пузырь сжимается вертикально (по Y), перпендикулярно стене
+        const speed = Math.abs(bubble.vx);
+        const normalizedSpeed = Math.min(speed / BUBBLE_MAX_SPEED, 1);
+        bubble.deformationX = 0;
+        bubble.deformationY = BUBBLE_DEFORMATION_AMOUNT * normalizedSpeed;
+        // Угол деформации - перпендикулярен стене (вертикально)
+        bubble.deformationAngle = Math.PI / 2; // 90 градусов (вертикально)
+      }
+
+      if (
+        bubble.y - bubble.radius <= 0 ||
+        bubble.y + bubble.radius >= this.containerHeight
+      ) {
+        bubble.vy = -bubble.vy;
+        bubble.y = Math.max(
+          bubble.radius,
+          Math.min(this.containerHeight - bubble.radius, bubble.y)
+        );
+        // Деформация при столкновении с горизонтальной стеной (верхняя/нижняя)
+        // Пузырь сжимается горизонтально (по X), перпендикулярно стене
+        const speed = Math.abs(bubble.vy);
+        const normalizedSpeed = Math.min(speed / BUBBLE_MAX_SPEED, 1);
+        bubble.deformationX = BUBBLE_DEFORMATION_AMOUNT * normalizedSpeed;
+        bubble.deformationY = 0;
+        // Угол деформации - перпендикулярен стене (горизонтально)
+        bubble.deformationAngle = 0; // 0 градусов (горизонтально)
+      }
+    });
+
+    // Обрабатываем столкновения между пузырями
+    for (let i = 0; i < bubblesArray.length; i++) {
+      for (let j = i + 1; j < bubblesArray.length; j++) {
+        this.handleBubbleCollision(bubblesArray[i], bubblesArray[j]);
+      }
+    }
+  }
+
+  private handleBubbleCollision(bubble1: Bubble, bubble2: Bubble): void {
+    const dx = bubble2.x - bubble1.x;
+    const dy = bubble2.y - bubble1.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    const minDistance = bubble1.radius + bubble2.radius;
+
+    if (distance < minDistance && distance > 0) {
+      // Нормализуем вектор
+      const nx = dx / distance;
+      const ny = dy / distance;
+
+      // Разделяем пузыри, чтобы они не перекрывались
+      const overlap = minDistance - distance;
+      const separationX = (nx * overlap) / 2;
+      const separationY = (ny * overlap) / 2;
+
+      bubble1.x -= separationX;
+      bubble1.y -= separationY;
+      bubble2.x += separationX;
+      bubble2.y += separationY;
+
+      // Вычисляем относительную скорость
+      const relativeVx = bubble2.vx - bubble1.vx;
+      const relativeVy = bubble2.vy - bubble1.vy;
+
+      // Вычисляем скорость вдоль нормали
+      const dotProduct = relativeVx * nx + relativeVy * ny;
+
+      // Если пузыри удаляются друг от друга, не обрабатываем столкновение
+      if (dotProduct > 0) return;
+
+      // Вычисляем импульс (упрощенная модель упругого столкновения)
+      const impulse = (2 * dotProduct) / 2; // масса = 1 для обоих
+
+      // Применяем импульс
+      bubble1.vx += impulse * nx * BUBBLE_COLLISION_DAMPING;
+      bubble1.vy += impulse * ny * BUBBLE_COLLISION_DAMPING;
+      bubble2.vx -= impulse * nx * BUBBLE_COLLISION_DAMPING;
+      bubble2.vy -= impulse * ny * BUBBLE_COLLISION_DAMPING;
+
+      // Применяем деформацию при столкновении
+      const collisionForce = Math.abs(dotProduct);
+      const maxForce = 5; // Максимальная сила для нормализации
+      const normalizedForce = Math.min(collisionForce / maxForce, 1);
+
+      // Угол столкновения (направление нормали)
+      const collisionAngle = Math.atan2(ny, nx);
+
+      // Деформация происходит в направлении столкновения (пузырь сжимается)
+      // Деформация перпендикулярна нормали (вдоль поверхности контакта)
+      const perpAngle = collisionAngle + Math.PI / 2;
+      const deformationAmount = BUBBLE_DEFORMATION_AMOUNT * normalizedForce;
+
+      // Применяем деформацию к обоим пузырям
+      // Деформация в перпендикулярном направлении создает эффект сминания
+      bubble1.deformationX = Math.cos(perpAngle) * deformationAmount;
+      bubble1.deformationY = Math.sin(perpAngle) * deformationAmount;
+      bubble1.deformationAngle = collisionAngle;
+
+      bubble2.deformationX = Math.cos(perpAngle + Math.PI) * deformationAmount;
+      bubble2.deformationY = Math.sin(perpAngle + Math.PI) * deformationAmount;
+      bubble2.deformationAngle = collisionAngle + Math.PI;
+    }
+  }
+
+  getBubbleStyle(cardId: string): any {
+    const bubble = this.bubbles.get(cardId);
+    if (!bubble) {
+      return { display: 'none' };
+    }
+
+    const isHighlighted = this.highlightedCardId === cardId;
+    const isDimmed = this.isDimmed && !isHighlighted;
+
+    // Вычисляем деформацию для визуализации
+    const deformationScaleX = 1 - Math.abs(bubble.deformationX);
+    const deformationScaleY = 1 - Math.abs(bubble.deformationY);
+
+    // Базовый трансформ с учетом деформации
+    let transform = 'translate(-50%, -50%)';
+
+    // Применяем деформацию через масштабирование
+    if (bubble.deformationX !== 0 || bubble.deformationY !== 0) {
+      // Поворачиваем в направлении деформации
+      const rotationAngle = (bubble.deformationAngle * 180) / Math.PI;
+      transform += ` rotate(${rotationAngle}deg)`;
+      // Применяем масштабирование для создания эффекта сминания
+      transform += ` scale(${deformationScaleX}, ${deformationScaleY})`;
+      // Возвращаем обратно
+      transform += ` rotate(${-rotationAngle}deg)`;
+    }
+
+    // Добавляем увеличение при подсветке
+    if (isHighlighted) {
+      transform += ' scale(1.2)';
+    }
+
+    return {
+      position: 'absolute',
+      left: `${bubble.x}px`,
+      top: `${bubble.y}px`,
+      width: `${bubble.radius * 2}px`,
+      height: `${bubble.radius * 2}px`,
+      transform: transform,
+      borderRadius: '50%',
+      backgroundColor: bubble.color,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      cursor: 'pointer',
+      transition: isHighlighted ? 'box-shadow 0.3s' : 'none',
+      boxShadow: isHighlighted
+        ? `0 0 20px ${bubble.color}, 0 0 40px ${bubble.color}, inset 0 0 20px rgba(255, 255, 255, 0.3)`
+        : '0 4px 8px rgba(0, 0, 0, 0.2), inset 0 0 20px rgba(255, 255, 255, 0.2)',
+      zIndex: isHighlighted ? 1000 : 10,
+      opacity: isDimmed ? 0.3 : 1,
+      border: isHighlighted
+        ? `3px solid ${bubble.color}`
+        : '2px solid rgba(255, 255, 255, 0.5)',
+    };
+  }
+
+  getBubbleTextColor(cardId: string): string {
+    const bubble = this.bubbles.get(cardId);
+    if (!bubble) return '#000000';
+    return ColorUtil.getContrastTextColor(bubble.color);
+  }
+
+  onBubbleClick(card: Card): void {
+    this.navigateToCard(card);
+  }
+
+  @HostListener('window:resize')
+  onResize(): void {
+    if (this.viewMode === 'bubbles') {
+      // Обновляем размеры контейнера при изменении размера окна
+      if (this.canvasContainer) {
+        const container = this.canvasContainer.nativeElement;
+        this.containerWidth = container.offsetWidth || window.innerWidth;
+        this.containerHeight = container.offsetHeight || window.innerHeight;
+
+        // Корректируем позиции пузырей, чтобы они оставались в пределах экрана
+        this.bubbles.forEach((bubble) => {
+          bubble.x = Math.max(
+            bubble.radius,
+            Math.min(this.containerWidth - bubble.radius, bubble.x)
+          );
+          bubble.y = Math.max(
+            bubble.radius,
+            Math.min(this.containerHeight - bubble.radius, bubble.y)
+          );
+        });
+      }
     }
   }
 }

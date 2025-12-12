@@ -37,6 +37,12 @@
         (onClick)="setViewMode('list')"
         [class.active]="viewMode === 'list'"
       ></p-button>
+      <p-button
+        [label]="'Пузыри'"
+        [icon]="'pi pi-circle'"
+        (onClick)="setViewMode('bubbles')"
+        [class.active]="viewMode === 'bubbles'"
+      ></p-button>
     </div>
     @if (isTableLayoutMode) {
     <div class="sort-buttons">
@@ -142,6 +148,23 @@
       </div>
       }
     </div>
+  </div>
+  }
+
+  <!-- Представление: Пузыри -->
+  @if (viewMode === 'bubbles') {
+  <div class="bubbles-container" #canvasContainer>
+    @for (card of cards; track card.id) {
+    <div
+      class="bubble-item"
+      [style]="getBubbleStyle(card.id)"
+      (click)="onBubbleClick(card)"
+    >
+      <span class="bubble-text" [style.color]="getBubbleTextColor(card.id)">
+        {{ card.title }}
+      </span>
+    </div>
+    }
   </div>
   }
 
