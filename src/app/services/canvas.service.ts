@@ -104,6 +104,7 @@ export class CanvasService {
 
   /**
    * Анимирует перемещение к указанной позиции
+   * x, y - координаты точки в координатах canvas, которую нужно центрировать
    */
   animateToPosition(
     x: number,
@@ -113,8 +114,13 @@ export class CanvasService {
     onUpdate: (x: number, y: number) => void,
     onComplete?: () => void
   ): void {
+    // Центр контейнера
     const centerX = containerWidth / 2;
     const centerY = containerHeight / 2;
+    
+    // Чтобы точка (x, y) в координатах canvas оказалась в центре экрана:
+    // centerX = x * scale + panOffset.x  =>  panOffset.x = centerX - x * scale
+    // centerY = y * scale + panOffset.y  =>  panOffset.y = centerY - y * scale
     const targetX = centerX - x * this.state.scale;
     const targetY = centerY - y * this.state.scale;
 

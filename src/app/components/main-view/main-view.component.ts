@@ -21,7 +21,7 @@ import { Subject, combineLatest, takeUntil } from 'rxjs';
 import { CanvasService } from '../../services/canvas.service';
 import { Card, CardService } from '../../services/card.service';
 import { DragDropService } from '../../services/drag-drop.service';
-import { CANVAS_CONSTANTS } from '../../utils/canvas.constants';
+import { CANVAS_CONSTANTS, CARD_CONSTANTS } from '../../utils/canvas.constants';
 import { ColorUtil } from '../../utils/color.util';
 import { TableLayoutUtil } from '../../utils/table-layout.util';
 
@@ -434,6 +434,10 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     if (card && this.viewMode === 'canvas') {
       this.highlightCard(card);
       this.centerOnCard(card);
+    } else if (card && this.isTableLayoutMode) {
+      // В режиме таблицы также подсвечиваем и центрируем карточку
+      this.highlightCard(card);
+      this.centerOnCard(card);
     } else {
       this.clearHighlight();
     }
@@ -454,12 +458,35 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   private centerOnCard(card: Card): void {
     const container = this.canvasContainer?.nativeElement;
     if (container && this.canvas) {
-      const containerRect = container.getBoundingClientRect();
+      // Используем offsetWidth/offsetHeight для более точного вычисления размеров
+      const containerWidth = container.offsetWidth;
+      const containerHeight = container.offsetHeight;
+
+      // Получаем актуальную позицию карточки (с учетом режима таблицы)
+      let cardX = card.x;
+      let cardY = card.y;
+
+      if (this.isTableLayoutMode) {
+        const cardIndex = this.cards.findIndex((c) => c.id === card.id);
+        if (cardIndex !== -1) {
+          const tablePosition = TableLayoutUtil.getTableCardPosition(
+            cardIndex,
+            this.cards.length
+          );
+          cardX = tablePosition.x;
+          cardY = tablePosition.y;
+        }
+      }
+
+      // Учитываем размер карточки для центрирования (центр карточки, а не левый верхний угол)
+      const cardCenterX = cardX + CARD_CONSTANTS.WIDTH / 2;
+      const cardCenterY = cardY + CARD_CONSTANTS.HEIGHT / 2;
+
       this.canvasService.animateToPosition(
-        card.x,
-        card.y,
-        containerRect.width,
-        containerRect.height,
+        cardCenterX,
+        cardCenterY,
+        containerWidth,
+        containerHeight,
         (x, y) => {
           this.canvasService.setPanOffset(x, y);
           if (this.canvas) {
@@ -505,25 +532,32 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     let cardY = card.y;
 
     if (this.isTableLayoutMode) {
-      const cardsToArrange =
-        this.filteredCards.length > 0 ? this.filteredCards : this.cards;
-      const cardIndex = cardsToArrange.findIndex((c) => c.id === card.id);
+      // В режиме таблицы используем все карточки для позиционирования,
+      // чтобы позиции не менялись при фильтрации
+      const cardIndex = this.cards.findIndex((c) => c.id === card.id);
       if (cardIndex !== -1) {
         const tablePosition = TableLayoutUtil.getTableCardPosition(
           cardIndex,
-          cardsToArrange.length
+          this.cards.length
         );
         cardX = tablePosition.x;
         cardY = tablePosition.y;
       }
     }
 
+    // В режиме таблицы скрываем карточки, которые не соответствуют поисковому запросу
+    const isFilteredOut =
+      this.isTableLayoutMode &&
+      this.searchQuery.trim() &&
+      !this.filteredCards.some((c) => c.id === card.id);
+
     return {
       position: 'absolute',
       left: `${cardX}px`,
       top: `${cardY}px`,
       cursor: this.isTableLayoutMode || card.locked ? 'default' : 'move',
-      opacity: isDimmed ? 0.3 : 1,
+      opacity: isFilteredOut ? 0 : isDimmed ? 0.3 : 1,
+      pointerEvents: isFilteredOut ? 'none' : 'auto',
       transition: dragState.isDragging
         ? 'none'
         : 'left 0.5s cubic-bezier(0.4, 0, 0.2, 1), top 0.5s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s',
