@@ -15,26 +15,50 @@
     </p-iconfield>
   </div>
 
-  <!-- Кнопки переключения представлений -->
+  <!-- Кнопки переключения представлений и сортировки -->
   <div class="view-controls">
-    <p-button
-      [label]="'Поле'"
-      [icon]="'pi pi-th-large'"
-      (onClick)="setViewMode('canvas')"
-      [class.active]="viewMode === 'canvas' && !isTableLayoutMode"
-    ></p-button>
-    <p-button
-      [label]="'Таблица'"
-      [icon]="'pi pi-table'"
-      (onClick)="setViewMode('table')"
-      [class.active]="viewMode === 'canvas' && isTableLayoutMode"
-    ></p-button>
-    <p-button
-      [label]="'Список'"
-      [icon]="'pi pi-list'"
-      (onClick)="setViewMode('list')"
-      [class.active]="viewMode === 'list'"
-    ></p-button>
+    <div class="view-mode-buttons">
+      <p-button
+        [label]="'Поле'"
+        [icon]="'pi pi-th-large'"
+        (onClick)="setViewMode('canvas')"
+        [class.active]="viewMode === 'canvas' && !isTableLayoutMode"
+      ></p-button>
+      <p-button
+        [label]="'Таблица'"
+        [icon]="'pi pi-table'"
+        (onClick)="setViewMode('table')"
+        [class.active]="viewMode === 'canvas' && isTableLayoutMode"
+      ></p-button>
+      <p-button
+        [label]="'Список'"
+        [icon]="'pi pi-list'"
+        (onClick)="setViewMode('list')"
+        [class.active]="viewMode === 'list'"
+      ></p-button>
+    </div>
+    @if (isTableLayoutMode) {
+    <div class="sort-buttons">
+      <p-button
+        [icon]="'pi pi-sort-alpha-down'"
+        [label]="'А-Я'"
+        (onClick)="sortCardsAscending()"
+        [class.active]="sortOrder === 'asc'"
+        styleClass="p-button-sm"
+        [pTooltip]="'Сортировка по алфавиту'"
+        pTooltipPosition="bottom"
+      ></p-button>
+      <p-button
+        [icon]="'pi pi-sort-alpha-up'"
+        [label]="'Я-А'"
+        (onClick)="sortCardsDescending()"
+        [class.active]="sortOrder === 'desc'"
+        styleClass="p-button-sm"
+        [pTooltip]="'Сортировка против алфавита'"
+        pTooltipPosition="bottom"
+      ></p-button>
+    </div>
+    }
   </div>
 
   <!-- Представление: Бесконечное поле -->

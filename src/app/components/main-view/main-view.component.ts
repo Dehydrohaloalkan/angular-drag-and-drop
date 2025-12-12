@@ -4,6 +4,7 @@ import {
   ChangeDetectorRef,
   Component,
   ElementRef,
+  HostListener,
   OnDestroy,
   OnInit,
   ViewChild,
@@ -50,6 +51,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   @ViewChild('canvas', { static: false }) canvas!: ElementRef<HTMLDivElement>;
 
   cards: Card[] = [];
+  sortedCards: Card[] = []; // Отсортированные карточки для режима таблицы
   viewMode: ViewMode = 'canvas';
   searchQuery: string = '';
   filteredCards: Card[] = [];
@@ -59,11 +61,19 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   mouseCoordinates: { x: number; y: number } | null = null;
   isTableLayoutMode = false;
 
+  // Сортировка
+  sortOrder: 'asc' | 'desc' | null = null;
+  isSorting = false;
+
+  // Навигация стрелками
+  selectedCardId: string | null = null;
+
   private destroy$ = new Subject<void>();
   private panHandlers: { remove: () => void } | null = null;
   private panStart = { x: 0, y: 0 };
   private originalCardPositions: Map<string, { x: number; y: number }> =
     new Map();
+  private isCanvasInitialized = false;
 
   constructor(
     private cardService: CardService,
@@ -79,6 +89,12 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       .pipe(takeUntil(this.destroy$))
       .subscribe((cards) => {
         this.cards = cards;
+        // Если есть активная сортировка, применяем её к новым карточкам
+        if (this.sortOrder && this.isTableLayoutMode) {
+          this.applySortingToCards();
+        } else {
+          this.sortedCards = [];
+        }
         this.updateFilteredCards();
       });
 
@@ -94,7 +110,10 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   ngAfterViewInit(): void {
-    this.setupCanvas();
+    // Даем время для полной инициализации перед setup
+    setTimeout(() => {
+      this.setupCanvas();
+    }, 0);
   }
 
   ngOnDestroy(): void {
@@ -144,15 +163,27 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     };
 
     const handleMouseMove = (e: MouseEvent) => {
-      this.updateMouseCoordinates(e);
-
       const state = this.canvasService.state;
+
+      // Обновляем координаты мыши только если не происходит панорамирование
+      // чтобы избежать конфликтов при вычислении координат
+      if (!state.isPanning && !this.dragDropService.state.isDragging) {
+        requestAnimationFrame(() => {
+          this.updateMouseCoordinates(e);
+        });
+      }
+
+      // Обновляем panOffset только при активном панорамировании
       if (state.isPanning && !this.dragDropService.state.isDragging) {
         const panOffset = {
           x: e.clientX - this.panStart.x,
           y: e.clientY - this.panStart.y,
         };
         this.canvasService.setPanOffset(panOffset.x, panOffset.y);
+        // Применяем transform сразу после обновления
+        if (this.canvas) {
+          this.canvasService.applyTransform(this.canvas.nativeElement);
+        }
       }
 
       // Обновляем позицию при перетаскивании
@@ -231,8 +262,11 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     container.addEventListener('wheel', handleWheel, { passive: false });
 
     const handleDocumentMouseMoveForCoords = (e: MouseEvent) => {
-      if (this.viewMode === 'canvas') {
-        this.updateMouseCoordinates(e);
+      if (this.viewMode === 'canvas' && this.canvasContainer && this.canvas) {
+        // Используем requestAnimationFrame для плавного обновления
+        requestAnimationFrame(() => {
+          this.updateMouseCoordinates(e);
+        });
       }
     };
     document.addEventListener('mousemove', handleDocumentMouseMoveForCoords);
@@ -268,8 +302,19 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       return;
     }
 
+    // Не обновляем координаты во время панорамирования или перетаскивания
+    const canvasState = this.canvasService.state;
+    if (canvasState.isPanning || this.dragDropService.state.isDragging) {
+      return;
+    }
+
     const container = this.canvasContainer.nativeElement;
     const containerRect = container.getBoundingClientRect();
+
+    // Проверяем, что контейнер имеет размеры
+    if (containerRect.width === 0 || containerRect.height === 0) {
+      return;
+    }
 
     const isInsideContainer =
       event.clientX >= containerRect.left &&
@@ -283,6 +328,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       return;
     }
 
+    // Используем актуальное состояние canvas для вычисления координат
     const coords = this.canvasService.getCanvasCoordinates(
       event.clientX,
       event.clientY,
@@ -292,8 +338,15 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     const snappedX = this.dragDropService.snapToGrid(coords.x);
     const snappedY = this.dragDropService.snapToGrid(coords.y);
 
-    this.mouseCoordinates = { x: snappedX, y: snappedY };
-    this.cdr.detectChanges();
+    // Обновляем координаты только если они изменились, чтобы избежать лишних обновлений
+    if (
+      !this.mouseCoordinates ||
+      this.mouseCoordinates.x !== snappedX ||
+      this.mouseCoordinates.y !== snappedY
+    ) {
+      this.mouseCoordinates = { x: snappedX, y: snappedY };
+      this.cdr.detectChanges();
+    }
   }
 
   private isClickOnCard(target: HTMLElement): boolean {
@@ -337,29 +390,59 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
   setViewMode(mode: ViewMode): void {
     const previousMode = this.viewMode;
-    this.viewMode = mode;
+    const wasTableMode = this.isTableLayoutMode;
+
+    // Сбрасываем выделение при переключении режимов
+    this.selectedCardId = null;
+    this.highlightedCardId = null;
+    this.isDimmed = false;
 
     if (mode === 'list') {
+      // Восстанавливаем позиции перед переключением на список
+      if (wasTableMode) {
+        this.restoreOriginalCardPositions();
+      }
       this.resetCanvasState();
       this.isTableLayoutMode = false;
+      this.sortOrder = null;
+      this.sortedCards = [];
+      this.viewMode = mode;
     } else if (mode === 'table') {
-      if (this.viewMode !== 'canvas') {
-        this.viewMode = 'canvas';
-      }
+      this.viewMode = 'canvas';
       if (!this.isTableLayoutMode) {
         this.arrangeCardsInTable();
       }
     } else if (mode === 'canvas') {
-      if (this.isTableLayoutMode) {
+      // Восстанавливаем позиции при выходе из режима таблицы
+      if (wasTableMode) {
         this.restoreOriginalCardPositions();
       }
+      this.viewMode = mode;
+
+      // Сбрасываем координаты мыши при переключении на canvas
+      this.mouseCoordinates = null;
 
       if (previousMode !== 'canvas') {
-        this.initializeCanvasPosition();
+        // Сбрасываем флаг инициализации
+        this.isCanvasInitialized = false;
+
+        // Сбрасываем состояние панорамирования
+        this.canvasService.setPanning(false);
+        this.panStart = { x: 0, y: 0 };
+
+        // Даем время для рендеринга перед инициализацией
+        setTimeout(() => {
+          this.initializeCanvasPosition();
+          // Даем еще немного времени после инициализации перед setup
+          setTimeout(() => {
+            this.setupCanvas();
+          }, 10);
+        }, 50);
+      } else {
+        setTimeout(() => {
+          this.setupCanvas();
+        }, 0);
       }
-      setTimeout(() => {
-        this.setupCanvas();
-      }, 0);
     }
 
     if (mode !== 'canvas') {
@@ -373,17 +456,49 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private initializeCanvasPosition(): void {
-    const container = this.canvasContainer?.nativeElement;
-    if (container) {
-      const containerRect = container.getBoundingClientRect();
-      this.canvasService.setPanOffset(
-        containerRect.width / 2,
-        containerRect.height / 2
-      );
-    } else {
-      this.canvasService.setPanOffset(0, 0);
-    }
-    this.canvasService.setScale(CANVAS_CONSTANTS.DEFAULT_SCALE);
+    // Ждем, пока контейнер будет готов
+    setTimeout(() => {
+      const container = this.canvasContainer?.nativeElement;
+      if (container) {
+        // Используем offsetWidth/offsetHeight для более точного вычисления размеров
+        const containerWidth = container.offsetWidth || container.clientWidth;
+        const containerHeight =
+          container.offsetHeight || container.clientHeight;
+
+        if (containerWidth > 0 && containerHeight > 0) {
+          const centerX = containerWidth / 2;
+          const centerY = containerHeight / 2;
+
+          // Убеждаемся, что isPanning сброшен
+          this.canvasService.setPanning(false);
+
+          // Сбрасываем panStart
+          this.panStart = { x: 0, y: 0 };
+
+          // Устанавливаем panOffset в центр
+          this.canvasService.setPanOffset(centerX, centerY);
+
+          // Применяем transform сразу
+          if (this.canvas) {
+            this.canvasService.applyTransform(this.canvas.nativeElement);
+          }
+
+          // Помечаем canvas как инициализированный сразу после установки panOffset
+          this.isCanvasInitialized = true;
+
+          // Координаты мыши обновятся автоматически при следующем движении мыши
+        } else {
+          // Если размеры еще не готовы, пробуем еще раз
+          requestAnimationFrame(() => {
+            this.initializeCanvasPosition();
+          });
+        }
+      } else {
+        this.canvasService.setPanOffset(0, 0);
+        this.isCanvasInitialized = true;
+      }
+      this.canvasService.setScale(CANVAS_CONSTANTS.DEFAULT_SCALE);
+    }, 0);
   }
 
   private arrangeCardsInTable(): void {
@@ -391,12 +506,32 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       this.originalCardPositions.set(card.id, { x: card.x, y: card.y });
     });
     this.isTableLayoutMode = true;
+    // Если есть активная сортировка, применяем её
+    if (this.sortOrder) {
+      this.applySortingToCards();
+    } else {
+      this.sortedCards = [];
+    }
     this.cdr.detectChanges();
   }
 
   private restoreOriginalCardPositions(): void {
     this.isTableLayoutMode = false;
-    this.originalCardPositions.clear();
+
+    // Сбрасываем флаг сортировки
+    this.isSorting = false;
+    this.sortedCards = [];
+
+    // Восстанавливаем оригинальные позиции карточек
+    if (this.originalCardPositions.size > 0) {
+      this.originalCardPositions.forEach((position, cardId) => {
+        this.cardService.updateCardPosition(cardId, position.x, position.y);
+      });
+      this.originalCardPositions.clear();
+    }
+
+    // Сбрасываем сортировку
+    this.sortOrder = null;
     this.cdr.detectChanges();
   }
 
@@ -409,6 +544,48 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         card.title.toLowerCase().includes(query)
       );
     }
+  }
+
+  sortCardsAscending(): void {
+    this.sortOrder = 'asc';
+    this.applySortingToCards();
+  }
+
+  sortCardsDescending(): void {
+    this.sortOrder = 'desc';
+    this.applySortingToCards();
+  }
+
+  private applySortingToCards(): void {
+    // Сортировка работает только в режиме таблицы
+    if (!this.sortOrder || !this.isTableLayoutMode) {
+      this.sortedCards = [];
+      return;
+    }
+
+    // Включаем флаг сортировки для анимации
+    this.isSorting = true;
+
+    // Создаем отсортированную копию всех карточек
+    const cardsToSort = [...this.cards];
+    cardsToSort.sort((a, b) => {
+      const comparison = a.title.localeCompare(b.title, 'ru', {
+        sensitivity: 'base',
+      });
+      return this.sortOrder === 'asc' ? comparison : -comparison;
+    });
+
+    // Обновляем отсортированный массив
+    this.sortedCards = cardsToSort;
+    this.cdr.detectChanges();
+
+    // Выключаем флаг сортировки после завершения анимации
+    const animationDuration = 600; // Длительность анимации в мс
+    const maxDelay = cardsToSort.length * 20; // Максимальная задержка для последней карточки
+    setTimeout(() => {
+      this.isSorting = false;
+      this.cdr.detectChanges();
+    }, animationDuration + maxDelay);
   }
 
   onSearchInput(): void {
@@ -532,13 +709,14 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     let cardY = card.y;
 
     if (this.isTableLayoutMode) {
-      // В режиме таблицы используем все карточки для позиционирования,
-      // чтобы позиции не менялись при фильтрации
-      const cardIndex = this.cards.findIndex((c) => c.id === card.id);
+      // В режиме таблицы используем отсортированные карточки, если есть сортировка
+      const cardsForPositioning =
+        this.sortedCards.length > 0 ? this.sortedCards : this.cards;
+      const cardIndex = cardsForPositioning.findIndex((c) => c.id === card.id);
       if (cardIndex !== -1) {
         const tablePosition = TableLayoutUtil.getTableCardPosition(
           cardIndex,
-          this.cards.length
+          cardsForPositioning.length
         );
         cardX = tablePosition.x;
         cardY = tablePosition.y;
@@ -551,6 +729,20 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       this.searchQuery.trim() &&
       !this.filteredCards.some((c) => c.id === card.id);
 
+    // Вычисляем задержку для каскадной анимации при сортировке
+    let transitionDelay = '0s';
+    if (
+      this.isSorting &&
+      this.isTableLayoutMode &&
+      this.sortedCards.length > 0
+    ) {
+      const sortedIndex = this.sortedCards.findIndex((c) => c.id === card.id);
+      if (sortedIndex !== -1) {
+        // Каждая карточка анимируется с небольшой задержкой для каскадного эффекта
+        transitionDelay = `${(sortedIndex * 20) / 1000}s`; // 20ms задержка между карточками
+      }
+    }
+
     return {
       position: 'absolute',
       left: `${cardX}px`,
@@ -558,9 +750,12 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       cursor: this.isTableLayoutMode || card.locked ? 'default' : 'move',
       opacity: isFilteredOut ? 0 : isDimmed ? 0.3 : 1,
       pointerEvents: isFilteredOut ? 'none' : 'auto',
-      transition: dragState.isDragging
-        ? 'none'
-        : 'left 0.5s cubic-bezier(0.4, 0, 0.2, 1), top 0.5s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s',
+      transition: dragState.isDragging ? 'none' : undefined,
+      transitionDelay: dragState.isDragging
+        ? '0s'
+        : transitionDelay !== '0s'
+        ? transitionDelay
+        : undefined,
       zIndex: isHighlighted ? 100 : 10,
     };
   }
@@ -582,10 +777,17 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   getCardClass(card: Card): string {
-    if (this.viewMode === 'canvas' && this.highlightedCardId === card.id) {
-      return 'card-item highlighted';
+    const classes = ['card-item'];
+    if (
+      this.viewMode === 'canvas' &&
+      (this.highlightedCardId === card.id || this.selectedCardId === card.id)
+    ) {
+      classes.push('highlighted');
     }
-    return 'card-item';
+    if (this.selectedCardId === card.id) {
+      classes.push('selected');
+    }
+    return classes.join(' ');
   }
 
   getCardsForView(): Card[] {
@@ -655,5 +857,234 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
   isColorPickerVisible(card: Card): boolean {
     return !!this.colorPickerVisible[card.id];
+  }
+
+  // Навигация стрелками
+  @HostListener('window:keydown', ['$event'])
+  handleKeyDown(event: KeyboardEvent): void {
+    // Игнорируем, если фокус на input или других элементах ввода
+    const target = event.target as HTMLElement;
+    if (
+      target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.isContentEditable
+    ) {
+      return;
+    }
+
+    // Обрабатываем Enter для навигации к выделенной карточке
+    if (event.key === 'Enter') {
+      if (this.selectedCardId) {
+        const selectedCard = this.cards.find(
+          (c) => c.id === this.selectedCardId
+        );
+        if (selectedCard) {
+          event.preventDefault();
+          this.navigateToCard(selectedCard);
+        }
+      }
+      return;
+    }
+
+    // Обрабатываем стрелки
+    if (
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)
+    ) {
+      event.preventDefault();
+      this.navigateWithArrows(event.key);
+    }
+  }
+
+  private navigateWithArrows(key: string): void {
+    const cardsToNavigate = this.getCardsForNavigation();
+    if (cardsToNavigate.length === 0) {
+      return;
+    }
+
+    // Если нет выделенной карточки, выбираем ближайшую к центру
+    if (!this.selectedCardId) {
+      const centerCard = this.findNearestCardToCenter(cardsToNavigate);
+      if (centerCard) {
+        this.selectCard(centerCard);
+      } else {
+        this.selectCard(cardsToNavigate[0]);
+      }
+      return;
+    }
+
+    const currentCard = cardsToNavigate.find(
+      (c) => c.id === this.selectedCardId
+    );
+
+    if (!currentCard) {
+      this.selectCard(cardsToNavigate[0]);
+      return;
+    }
+
+    // В режиме таблицы используем индексы, в обычном режиме - позиции
+    if (this.isTableLayoutMode) {
+      this.navigateInTableMode(key, cardsToNavigate, currentCard);
+    } else {
+      this.navigateInCanvasMode(key, cardsToNavigate, currentCard);
+    }
+  }
+
+  private navigateInTableMode(
+    key: string,
+    cardsToNavigate: Card[],
+    currentCard: Card
+  ): void {
+    const currentIndex = cardsToNavigate.findIndex(
+      (c) => c.id === currentCard.id
+    );
+
+    if (currentIndex === -1) {
+      this.selectCard(cardsToNavigate[0]);
+      return;
+    }
+
+    let newIndex = currentIndex;
+    const cols = Math.ceil(Math.sqrt(cardsToNavigate.length * 1.5));
+
+    switch (key) {
+      case 'ArrowUp':
+        newIndex = Math.max(0, currentIndex - cols);
+        break;
+      case 'ArrowDown':
+        newIndex = Math.min(cardsToNavigate.length - 1, currentIndex + cols);
+        break;
+      case 'ArrowLeft':
+        newIndex = Math.max(0, currentIndex - 1);
+        break;
+      case 'ArrowRight':
+        newIndex = Math.min(cardsToNavigate.length - 1, currentIndex + 1);
+        break;
+    }
+
+    if (
+      newIndex !== currentIndex &&
+      newIndex >= 0 &&
+      newIndex < cardsToNavigate.length
+    ) {
+      this.selectCard(cardsToNavigate[newIndex]);
+    }
+  }
+
+  private navigateInCanvasMode(
+    key: string,
+    cardsToNavigate: Card[],
+    currentCard: Card
+  ): void {
+    // Находим ближайшую карточку в направлении стрелки на основе позиций
+    const currentX = currentCard.x + CARD_CONSTANTS.WIDTH / 2;
+    const currentY = currentCard.y + CARD_CONSTANTS.HEIGHT / 2;
+
+    let nearestCard: Card | null = null;
+    let minDistance = Infinity;
+
+    cardsToNavigate.forEach((card) => {
+      if (card.id === currentCard.id) {
+        return;
+      }
+
+      const cardX = card.x + CARD_CONSTANTS.WIDTH / 2;
+      const cardY = card.y + CARD_CONSTANTS.HEIGHT / 2;
+
+      let isInDirection = false;
+      let distance = 0;
+
+      switch (key) {
+        case 'ArrowUp':
+          // Ищем карточку выше (меньше Y)
+          if (cardY < currentY) {
+            isInDirection = true;
+            const dx = Math.abs(cardX - currentX);
+            const dy = currentY - cardY;
+            distance = Math.sqrt(dx * dx + dy * dy);
+          }
+          break;
+        case 'ArrowDown':
+          // Ищем карточку ниже (больше Y)
+          if (cardY > currentY) {
+            isInDirection = true;
+            const dx = Math.abs(cardX - currentX);
+            const dy = cardY - currentY;
+            distance = Math.sqrt(dx * dx + dy * dy);
+          }
+          break;
+        case 'ArrowLeft':
+          // Ищем карточку слева (меньше X)
+          if (cardX < currentX) {
+            isInDirection = true;
+            const dx = currentX - cardX;
+            const dy = Math.abs(cardY - currentY);
+            distance = Math.sqrt(dx * dx + dy * dy);
+          }
+          break;
+        case 'ArrowRight':
+          // Ищем карточку справа (больше X)
+          if (cardX > currentX) {
+            isInDirection = true;
+            const dx = cardX - currentX;
+            const dy = Math.abs(cardY - currentY);
+            distance = Math.sqrt(dx * dx + dy * dy);
+          }
+          break;
+      }
+
+      if (isInDirection && distance < minDistance) {
+        minDistance = distance;
+        nearestCard = card;
+      }
+    });
+
+    if (nearestCard) {
+      this.selectCard(nearestCard);
+    }
+  }
+
+  private findNearestCardToCenter(cards: Card[]): Card | null {
+    if (cards.length === 0) {
+      return null;
+    }
+
+    // Центр экрана в координатах canvas (примерно 0,0 после инициализации)
+    const centerX = 0;
+    const centerY = 0;
+
+    let nearestCard: Card | null = null;
+    let minDistance = Infinity;
+
+    cards.forEach((card) => {
+      const cardX = card.x + CARD_CONSTANTS.WIDTH / 2;
+      const cardY = card.y + CARD_CONSTANTS.HEIGHT / 2;
+      const distance = Math.sqrt(
+        Math.pow(cardX - centerX, 2) + Math.pow(cardY - centerY, 2)
+      );
+
+      if (distance < minDistance) {
+        minDistance = distance;
+        nearestCard = card;
+      }
+    });
+
+    return nearestCard;
+  }
+
+  private getCardsForNavigation(): Card[] {
+    // В режиме таблицы используем все карточки (с учетом сортировки)
+    if (this.isTableLayoutMode) {
+      return this.cards;
+    }
+    // В обычном режиме используем отфильтрованные карточки
+    return this.filteredCards.length > 0 ? this.filteredCards : this.cards;
+  }
+
+  private selectCard(card: Card): void {
+    this.selectedCardId = card.id;
+    this.highlightedCardId = card.id;
+    this.isDimmed = true;
+    this.centerOnCard(card);
+    this.cdr.detectChanges();
   }
 }
