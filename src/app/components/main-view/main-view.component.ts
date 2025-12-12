@@ -26,7 +26,7 @@ import { CANVAS_CONSTANTS, CARD_CONSTANTS } from '../../utils/canvas.constants';
 import { ColorUtil } from '../../utils/color.util';
 import { TableLayoutUtil } from '../../utils/table-layout.util';
 
-export type ViewMode = 'canvas' | 'table' | 'list' | 'bubbles';
+export type ViewMode = 'canvas' | 'table' | 'list' | 'bubbles' | 'cubes';
 
 // Интерфейс для пузыря
 interface Bubble {
@@ -40,6 +40,15 @@ interface Bubble {
   deformationX: number; // деформация по X (0-1)
   deformationY: number; // деформация по Y (0-1)
   deformationAngle: number; // угол деформации в радианах
+}
+
+// Интерфейс для кубика
+interface Cube {
+  id: number;
+  cards: Card[]; // максимум 6 карточек (по одной на грань)
+  rotationX: number; // угол вращения по X в градусах
+  rotationY: number; // угол вращения по Y в градусах
+  targetFace: number | null; // целевая грань для показа (0-5)
 }
 
 // Константы для оптимизации
@@ -105,6 +114,16 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   private containerWidth = 0;
   private containerHeight = 0;
 
+  // Режим кубиков
+  cubes: Cube[] = [];
+  currentCubeIndex = 0;
+  isCubeRotating = false;
+  cubeRotationX: { [cubeIndex: number]: number } = {};
+  cubeRotationY: { [cubeIndex: number]: number } = {};
+  cubeSearchAnimation: { [cubeIndex: number]: boolean } = {};
+  private cubeSearchTimeout: ReturnType<typeof setTimeout> | null = null;
+  private cubeRotationInterval: ReturnType<typeof setInterval> | null = null;
+
   private destroy$ = new Subject<void>();
   private panHandlers: { remove: () => void } | null = null;
   private panStart = { x: 0, y: 0 };
@@ -139,6 +158,12 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         if (this.viewMode === 'bubbles') {
           requestAnimationFrame(() => {
             this.initializeBubbles();
+          });
+        }
+        // Если режим кубиков активен, обновляем кубики
+        if (this.viewMode === 'cubes') {
+          requestAnimationFrame(() => {
+            this.initializeCubes();
           });
         }
       });
@@ -200,6 +225,13 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   ngOnDestroy(): void {
     this.cleanupCanvas();
     this.stopBubbleAnimation();
+    this.stopCubeSearchRotation();
+
+    // Очищаем таймеры поиска кубиков
+    if (this.cubeSearchTimeout) {
+      clearTimeout(this.cubeSearchTimeout);
+      this.cubeSearchTimeout = null;
+    }
 
     // Удаляем обработчик Ctrl+F
     if (this.ctrlFHandler) {
@@ -569,6 +601,31 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         this.initializeBubbles();
         this.startBubbleAnimation();
       });
+    } else if (mode === 'cubes') {
+      this.stopBubbleAnimation();
+      this.stopCubeSearchRotation();
+      // Очищаем таймер поиска
+      if (this.cubeSearchTimeout) {
+        clearTimeout(this.cubeSearchTimeout);
+        this.cubeSearchTimeout = null;
+      }
+      this.viewMode = mode;
+      this.mouseCoordinates = null;
+      this.currentCubeIndex = 0;
+
+      // Инициализируем кубики
+      requestAnimationFrame(() => {
+        this.initializeCubes();
+      });
+    } else {
+      // При переключении с режима кубиков останавливаем вращение
+      if (previousMode === 'cubes') {
+        this.stopCubeSearchRotation();
+        if (this.cubeSearchTimeout) {
+          clearTimeout(this.cubeSearchTimeout);
+          this.cubeSearchTimeout = null;
+        }
+      }
     }
 
     if (mode !== 'canvas') {
@@ -709,10 +766,23 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
     if (!this.searchQuery.trim()) {
       this.clearHighlight();
+      if (this.viewMode === 'cubes') {
+        this.stopCubeSearchRotation();
+        // Очищаем таймер поиска
+        if (this.cubeSearchTimeout) {
+          clearTimeout(this.cubeSearchTimeout);
+          this.cubeSearchTimeout = null;
+        }
+      }
       return;
     }
 
-    if (this.viewMode === 'canvas' || this.viewMode === 'bubbles') {
+    if (this.viewMode === 'cubes') {
+      // Для режима кубиков запускаем вращение во время ввода
+      this.startCubeSearchRotation();
+      // Используем debounce для остановки и показа результата
+      this.debounceCubeSearch();
+    } else if (this.viewMode === 'canvas' || this.viewMode === 'bubbles') {
       this.onSearch();
     }
   }
@@ -744,6 +814,10 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
           behavior: 'smooth',
         });
       }
+    } else if (this.viewMode === 'cubes') {
+      // В режиме кубиков анимация уже запущена через onSearchInput
+      // Здесь только показываем результат
+      this.finishCubeSearchAnimation(this.searchQuery);
     } else {
       this.clearHighlight();
     }
@@ -1026,7 +1100,20 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)
     ) {
       event.preventDefault();
-      this.navigateWithArrows(event.key);
+      if (this.viewMode === 'cubes') {
+        // В режиме кубиков стрелки влево/вправо переключают кубики
+        if (event.key === 'ArrowLeft' && this.canNavigatePrev()) {
+          this.navigateToCube('prev');
+        } else if (event.key === 'ArrowRight' && this.canNavigateNext()) {
+          this.navigateToCube('next');
+        } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          // Стрелки вверх/вниз вращают текущий кубик
+          const delta = event.key === 'ArrowUp' ? -10 : 10;
+          this.rotateCube(this.currentCubeIndex, 0, delta);
+        }
+      } else {
+        this.navigateWithArrows(event.key);
+      }
     }
   }
 
@@ -1259,6 +1346,516 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         }
       }, 10);
     }
+  }
+
+  // ========== Методы для режима кубиков ==========
+
+  private initializeCubes(): void {
+    const cardsPerCube = 6; // 6 граней у кубика
+    const allCards = this.cards;
+    this.cubes = [];
+    this.cubeRotationX = {};
+    this.cubeRotationY = {};
+    this.cubeSearchAnimation = {};
+
+    // Распределяем карточки по кубикам
+    for (let i = 0; i < allCards.length; i += cardsPerCube) {
+      const cubeCards = allCards.slice(i, i + cardsPerCube);
+      // Дополняем до 6 карточек пустыми, если нужно
+      while (cubeCards.length < cardsPerCube) {
+        cubeCards.push({
+          id: `empty-${i}-${cubeCards.length}`,
+          title: '',
+          x: 0,
+          y: 0,
+        });
+      }
+
+      const cubeIndex = Math.floor(i / cardsPerCube);
+      this.cubes.push({
+        id: cubeIndex,
+        cards: cubeCards,
+        rotationX: 0,
+        rotationY: 0,
+        targetFace: null,
+      });
+
+      // Инициализируем углы вращения
+      this.cubeRotationX[cubeIndex] = 0;
+      this.cubeRotationY[cubeIndex] = 0;
+    }
+
+    // Сбрасываем текущий индекс кубика, если он выходит за границы
+    if (this.currentCubeIndex >= this.cubes.length) {
+      this.currentCubeIndex = Math.max(0, this.cubes.length - 1);
+    }
+
+    this.cdr.markForCheck();
+  }
+
+  rotateCube(cubeIndex: number, deltaX: number, deltaY: number): void {
+    if (cubeIndex < 0 || cubeIndex >= this.cubes.length) return;
+
+    const cube = this.cubes[cubeIndex];
+    const currentX = this.cubeRotationX[cubeIndex] ?? cube.rotationX;
+    const currentY = this.cubeRotationY[cubeIndex] ?? cube.rotationY;
+
+    const newX = currentX + deltaY;
+    const newY = currentY + deltaX;
+
+    // Ограничиваем вращение по X
+    cube.rotationX = Math.max(-90, Math.min(90, newX));
+    cube.rotationY = newY;
+
+    this.cubeRotationX[cubeIndex] = cube.rotationX;
+    this.cubeRotationY[cubeIndex] = cube.rotationY;
+    this.cdr.markForCheck();
+  }
+
+  getCubeStyle(cubeIndex: number): any {
+    if (cubeIndex < 0 || cubeIndex >= this.cubes.length) {
+      return { display: 'none' };
+    }
+
+    const cube = this.cubes[cubeIndex];
+    const isCurrent = cubeIndex === this.currentCubeIndex;
+    const isSearching = this.cubeSearchAnimation[cubeIndex] || false;
+
+    return {
+      transform: `translateX(${(cubeIndex - this.currentCubeIndex) * 100}%)`,
+      transition: isSearching
+        ? 'none'
+        : 'transform 0.6s cubic-bezier(0.4, 0, 0.2, 1)',
+      opacity: isCurrent ? 1 : 0.3,
+      pointerEvents: isCurrent ? 'auto' : 'none',
+    };
+  }
+
+  getCube3DStyle(cubeIndex: number): any {
+    if (cubeIndex < 0 || cubeIndex >= this.cubes.length) {
+      return { display: 'none' };
+    }
+
+    const cube = this.cubes[cubeIndex];
+    const rotationX = this.cubeRotationX[cubeIndex] || cube.rotationX;
+    const rotationY = this.cubeRotationY[cubeIndex] || cube.rotationY;
+    const isSearching = this.cubeSearchAnimation[cubeIndex] || false;
+
+    return {
+      transform: `rotateX(${rotationX}deg) rotateY(${rotationY}deg)`,
+      transformStyle: 'preserve-3d',
+      transition: isSearching ? 'none' : 'transform 0.3s ease-out',
+    };
+  }
+
+  getCubeFaceStyle(faceIndex: number): any {
+    const size = 450; // размер грани кубика (увеличен в 1.5 раза от 300)
+    const halfSize = size / 2;
+
+    // Позиции граней кубика в 3D пространстве
+    const facePositions: {
+      [key: number]: {
+        x: number;
+        y: number;
+        z: number;
+        rotateX: number;
+        rotateY: number;
+      };
+    } = {
+      0: { x: 0, y: 0, z: halfSize, rotateX: 0, rotateY: 0 }, // передняя
+      1: { x: 0, y: 0, z: -halfSize, rotateX: 0, rotateY: 180 }, // задняя
+      2: { x: 0, y: halfSize, z: 0, rotateX: -90, rotateY: 0 }, // верхняя
+      3: { x: 0, y: -halfSize, z: 0, rotateX: 90, rotateY: 0 }, // нижняя
+      4: { x: halfSize, y: 0, z: 0, rotateX: 0, rotateY: 90 }, // правая
+      5: { x: -halfSize, y: 0, z: 0, rotateX: 0, rotateY: -90 }, // левая
+    };
+
+    const pos = facePositions[faceIndex] || facePositions[0];
+
+    return {
+      position: 'absolute',
+      width: `${size}px`,
+      height: `${size}px`,
+      transform: `translate3d(${pos.x}px, ${pos.y}px, ${pos.z}px) rotateX(${pos.rotateX}deg) rotateY(${pos.rotateY}deg)`,
+      transformStyle: 'preserve-3d',
+      backfaceVisibility: 'hidden',
+    };
+  }
+
+  onCubeFaceClick(card: Card, event: Event): void {
+    event.stopPropagation(); // Предотвращаем всплытие события, чтобы не запускалось вращение
+    if (card.id && !card.id.startsWith('empty-')) {
+      this.navigateToCard(card);
+    }
+  }
+
+  private cubeDragStart: {
+    cubeIndex: number;
+    startX: number;
+    startY: number;
+    startRotationX: number;
+    startRotationY: number;
+  } | null = null;
+
+  onCubesWrapperMouseDown(event: MouseEvent): void {
+    // Проверяем, что клик не на кнопке навигации, на грани кубика или на кнопке
+    const target = event.target as HTMLElement;
+    if (
+      target.closest('.cube-nav-button') ||
+      target.closest('.cube-face') ||
+      target.closest('.cube-face-content') ||
+      target.closest('p-button') ||
+      target.closest('button')
+    ) {
+      return;
+    }
+
+    // Если клик на текущем кубике или рядом с ним, начинаем вращение
+    if (this.viewMode === 'cubes' && this.cubes.length > 0) {
+      this.startCubeRotation(this.currentCubeIndex, event);
+    }
+  }
+
+  onCubeMouseDown(event: MouseEvent, cubeIndex: number): void {
+    if (this.viewMode !== 'cubes' || cubeIndex !== this.currentCubeIndex)
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.startCubeRotation(cubeIndex, event);
+  }
+
+  private startCubeRotation(cubeIndex: number, event: MouseEvent): void {
+    if (this.viewMode !== 'cubes' || cubeIndex !== this.currentCubeIndex)
+      return;
+
+    event.preventDefault();
+    this.isCubeRotating = true;
+    this.cubeDragStart = {
+      cubeIndex,
+      startX: event.clientX,
+      startY: event.clientY,
+      startRotationX: this.cubeRotationX[cubeIndex] || 0,
+      startRotationY: this.cubeRotationY[cubeIndex] || 0,
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!this.cubeDragStart) return;
+      const deltaX = (e.clientX - this.cubeDragStart.startX) * 0.5;
+      const deltaY = (e.clientY - this.cubeDragStart.startY) * 0.5;
+      this.rotateCube(cubeIndex, deltaX, -deltaY);
+      this.cubeDragStart.startX = e.clientX;
+      this.cubeDragStart.startY = e.clientY;
+    };
+
+    const onMouseUp = () => {
+      this.isCubeRotating = false;
+      this.cubeDragStart = null;
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  }
+
+  navigateToCube(direction: 'prev' | 'next'): void {
+    if (direction === 'prev' && this.currentCubeIndex > 0) {
+      this.currentCubeIndex--;
+    } else if (
+      direction === 'next' &&
+      this.currentCubeIndex < this.cubes.length - 1
+    ) {
+      this.currentCubeIndex++;
+    }
+    this.cdr.markForCheck();
+  }
+
+  canNavigatePrev(): boolean {
+    return this.currentCubeIndex > 0;
+  }
+
+  canNavigateNext(): boolean {
+    return this.currentCubeIndex < this.cubes.length - 1;
+  }
+
+  private findCardInCubes(
+    searchQuery: string
+  ): { cubeIndex: number; faceIndex: number } | null {
+    const query = searchQuery.toLowerCase().trim();
+    if (!query) return null;
+
+    // Нормализуем поисковый запрос (убираем лишние пробелы)
+    const normalizedQuery = query.replace(/\s+/g, ' ').trim();
+
+    let exactMatch: { cubeIndex: number; faceIndex: number } | null = null;
+    let partialMatch: { cubeIndex: number; faceIndex: number } | null = null;
+
+    // Сначала ищем точное совпадение, затем частичное
+    for (let cubeIndex = 0; cubeIndex < this.cubes.length; cubeIndex++) {
+      const cube = this.cubes[cubeIndex];
+      for (let faceIndex = 0; faceIndex < cube.cards.length; faceIndex++) {
+        const card = cube.cards[faceIndex];
+        if (!card || !card.title || card.id.startsWith('empty-')) {
+          continue;
+        }
+
+        // Нормализуем название карточки для сравнения
+        const normalizedTitle = card.title
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        // Проверяем точное совпадение (приоритет)
+        if (normalizedTitle === normalizedQuery) {
+          exactMatch = { cubeIndex, faceIndex };
+          // Точное совпадение имеет приоритет, возвращаем сразу
+          return exactMatch;
+        }
+
+        // Проверяем вхождение подстроки (только если еще нет точного совпадения)
+        // И только если подстрока начинается с начала слова или является началом названия
+        if (!exactMatch && normalizedTitle.includes(normalizedQuery)) {
+          // Проверяем, что это не случайное совпадение в середине слова
+          const index = normalizedTitle.indexOf(normalizedQuery);
+          const isWordStart = index === 0 || normalizedTitle[index - 1] === ' ';
+          if (isWordStart && !partialMatch) {
+            partialMatch = { cubeIndex, faceIndex };
+          }
+        }
+      }
+    }
+
+    // Возвращаем точное совпадение, если есть, иначе частичное
+    return exactMatch || partialMatch;
+  }
+
+  private rotateCubeToFace(cubeIndex: number, faceIndex: number): void {
+    if (cubeIndex < 0 || cubeIndex >= this.cubes.length) return;
+    if (faceIndex < 0 || faceIndex > 5) return;
+
+    const cube = this.cubes[cubeIndex];
+    cube.targetFace = faceIndex;
+
+    // Вычисляем нужные углы вращения для показа нужной грани
+    // Важно: для верхней и нижней грани нужно правильно вычислить углы
+    // В CSS 3D трансформациях:
+    // - Поворот по X на -90 показывает верхнюю грань (грань находится сверху, поворачиваем вниз)
+    // - Поворот по X на 90 показывает нижнюю грань (грань находится снизу, поворачиваем вверх)
+    // Но из-за того, что грань 2 находится на y: halfSize (сверху), а грань 3 на y: -halfSize (снизу),
+    // нужно поменять углы местами
+    const targetRotations: { [key: number]: { x: number; y: number } } = {
+      0: { x: 0, y: 0 }, // передняя
+      1: { x: 0, y: 180 }, // задняя (противоположная передней)
+      2: { x: 90, y: 0 }, // верхняя (грань на y: halfSize, поворот по X на 90 чтобы показать)
+      3: { x: -90, y: 0 }, // нижняя (грань на y: -halfSize, поворот по X на -90 чтобы показать)
+      4: { x: 0, y: 90 }, // правая
+      5: { x: 0, y: -90 }, // левая (противоположная правой)
+    };
+
+    const target = targetRotations[faceIndex] || targetRotations[0];
+
+    // Получаем текущие углы и нормализуем их
+    let currentX = this.cubeRotationX[cubeIndex] ?? cube.rotationX;
+    let currentY = this.cubeRotationY[cubeIndex] ?? cube.rotationY;
+
+    // Нормализуем углы в диапазон -180..180
+    currentX = this.normalizeAngle(currentX);
+    currentY = this.normalizeAngle(currentY);
+
+    // Просто устанавливаем целевые углы напрямую
+    // Это гарантирует, что нужная грань будет показана правильно
+    cube.rotationX = target.x;
+    cube.rotationY = target.y;
+    this.cubeRotationX[cubeIndex] = target.x;
+    this.cubeRotationY[cubeIndex] = target.y;
+  }
+
+  private normalizeAngle(angle: number): number {
+    // Нормализуем угол в диапазон -180 до 180
+    angle = angle % 360;
+    if (angle > 180) {
+      angle -= 360;
+    } else if (angle < -180) {
+      angle += 360;
+    }
+    return angle;
+  }
+
+  private startCubeSearchRotation(): void {
+    // Останавливаем предыдущее вращение, если оно было
+    this.stopCubeSearchRotation();
+
+    // Включаем анимацию поиска для текущего кубика
+    if (
+      this.currentCubeIndex >= 0 &&
+      this.currentCubeIndex < this.cubes.length
+    ) {
+      this.cubeSearchAnimation[this.currentCubeIndex] = true;
+
+      // Сохраняем начальные углы ДО начала вращения
+      const cube = this.cubes[this.currentCubeIndex];
+      const currentX =
+        this.cubeRotationX[this.currentCubeIndex] ?? cube.rotationX ?? 0;
+      const currentY =
+        this.cubeRotationY[this.currentCubeIndex] ?? cube.rotationY ?? 0;
+
+      // Сохраняем начальные углы как базовые для вращения
+      this.cubeRotationX[this.currentCubeIndex] = currentX;
+      this.cubeRotationY[this.currentCubeIndex] = currentY;
+    }
+
+    // Запускаем непрерывное вращение кубика
+    let rotationTime = 0;
+    const startTime = Date.now();
+
+    this.cubeRotationInterval = setInterval(() => {
+      if (
+        this.viewMode !== 'cubes' ||
+        this.currentCubeIndex < 0 ||
+        this.currentCubeIndex >= this.cubes.length
+      ) {
+        this.stopCubeSearchRotation();
+        return;
+      }
+
+      const cube = this.cubes[this.currentCubeIndex];
+
+      // Вычисляем время с начала вращения
+      const elapsed = (Date.now() - startTime) / 1000; // секунды
+
+      // Получаем начальные углы
+      const startX = this.cubeRotationX[this.currentCubeIndex] ?? 0;
+      const startY = this.cubeRotationY[this.currentCubeIndex] ?? 0;
+
+      // Плавное вращение по осям с разными скоростями
+      const rotationSpeedY = 120; // градусов в секунду по Y
+      const rotationSpeedX = 60; // градусов в секунду по X (медленнее)
+
+      // Вычисляем новые углы с плавным вращением от начальной позиции
+      const newY = startY + rotationSpeedY * elapsed;
+      const newX = startX + Math.sin(elapsed * 1.2) * rotationSpeedX * 0.5;
+
+      cube.rotationX = newX;
+      cube.rotationY = newY;
+      this.cubeRotationX[this.currentCubeIndex] = newX;
+      this.cubeRotationY[this.currentCubeIndex] = newY;
+
+      this.cdr.markForCheck();
+    }, 16); // Обновляем каждые 16мс (~60 FPS) для более плавной анимации
+  }
+
+  private stopCubeSearchRotation(): void {
+    if (this.cubeRotationInterval) {
+      clearInterval(this.cubeRotationInterval);
+      this.cubeRotationInterval = null;
+    }
+
+    // Останавливаем анимацию поиска
+    Object.keys(this.cubeSearchAnimation).forEach((key) => {
+      this.cubeSearchAnimation[parseInt(key)] = false;
+    });
+  }
+
+  private debounceCubeSearch(): void {
+    // Очищаем предыдущий таймер
+    if (this.cubeSearchTimeout) {
+      clearTimeout(this.cubeSearchTimeout);
+    }
+
+    // Устанавливаем новый таймер для остановки вращения и показа результата
+    this.cubeSearchTimeout = setTimeout(() => {
+      this.finishCubeSearchAnimation(this.searchQuery);
+    }, 500); // Задержка 500мс после последнего ввода
+  }
+
+  private finishCubeSearchAnimation(searchQuery: string): void {
+    // Останавливаем вращение
+    this.stopCubeSearchRotation();
+
+    const result = this.findCardInCubes(searchQuery);
+    if (!result) {
+      this.clearHighlight();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    // Переключаемся на нужный кубик
+    if (result.cubeIndex !== this.currentCubeIndex) {
+      this.currentCubeIndex = result.cubeIndex;
+    }
+
+    // Показываем нужную грань на найденном кубике
+    this.rotateCubeToFace(result.cubeIndex, result.faceIndex);
+
+    // Подсвечиваем найденную карточку
+    const foundCard = this.cubes[result.cubeIndex].cards[result.faceIndex];
+    if (foundCard) {
+      this.highlightCard(foundCard);
+    }
+
+    this.cdr.markForCheck();
+  }
+
+  private performCubeSearchAnimation(searchQuery: string): void {
+    const result = this.findCardInCubes(searchQuery);
+    if (!result) {
+      // Сбрасываем анимацию поиска
+      Object.keys(this.cubeSearchAnimation).forEach((key) => {
+        this.cubeSearchAnimation[parseInt(key)] = false;
+      });
+      this.clearHighlight();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    // Включаем анимацию поиска для всех кубиков
+    for (let i = 0; i < this.cubes.length; i++) {
+      this.cubeSearchAnimation[i] = true;
+    }
+
+    // Раскручиваем все кубики в разные стороны
+    for (let i = 0; i < this.cubes.length; i++) {
+      const cube = this.cubes[i];
+      // Получаем текущие углы
+      const currentX = this.cubeRotationX[i] ?? cube.rotationX;
+      const currentY = this.cubeRotationY[i] ?? cube.rotationY;
+
+      // Добавляем случайное вращение (несколько полных оборотов)
+      const spins = 2 + Math.random() * 3; // 2-5 оборотов
+      const randomX = currentX + (Math.random() - 0.5) * 360 * spins;
+      const randomY = currentY + (Math.random() - 0.5) * 360 * spins;
+
+      cube.rotationX = randomX;
+      cube.rotationY = randomY;
+      this.cubeRotationX[i] = randomX;
+      this.cubeRotationY[i] = randomY;
+    }
+
+    this.cdr.markForCheck();
+
+    // Переключаемся на нужный кубик
+    if (result.cubeIndex !== this.currentCubeIndex) {
+      this.currentCubeIndex = result.cubeIndex;
+    }
+
+    // Через некоторое время останавливаем анимацию и показываем нужную грань
+    setTimeout(() => {
+      // Останавливаем анимацию поиска
+      for (let i = 0; i < this.cubes.length; i++) {
+        this.cubeSearchAnimation[i] = false;
+      }
+
+      // Показываем нужную грань на найденном кубике
+      this.rotateCubeToFace(result.cubeIndex, result.faceIndex);
+
+      // Подсвечиваем найденную карточку
+      const foundCard = this.cubes[result.cubeIndex].cards[result.faceIndex];
+      if (foundCard) {
+        this.highlightCard(foundCard);
+      }
+
+      this.cdr.markForCheck();
+    }, 1500); // 1.5 секунды на анимацию раскрутки
   }
 
   // ========== Методы для режима пузырей ==========

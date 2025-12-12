@@ -43,6 +43,12 @@
         (onClick)="setViewMode('bubbles')"
         [class.active]="viewMode === 'bubbles'"
       ></p-button>
+      <p-button
+        [label]="'Кубики'"
+        [icon]="'pi pi-box'"
+        (onClick)="setViewMode('cubes')"
+        [class.active]="viewMode === 'cubes'"
+      ></p-button>
     </div>
     @if (isTableLayoutMode) {
     <div class="sort-buttons">
@@ -164,6 +170,83 @@
         {{ card.title }}
       </span>
     </div>
+    }
+  </div>
+  }
+
+  <!-- Представление: Кубики -->
+  @if (viewMode === 'cubes') {
+  <div class="cubes-container">
+    <!-- Стрелка влево -->
+    @if (canNavigatePrev()) {
+    <button
+      class="cube-nav-button cube-nav-left"
+      (click)="navigateToCube('prev')"
+      [attr.aria-label]="'Предыдущий кубик'"
+    >
+      <i class="pi pi-chevron-left"></i>
+    </button>
+    }
+
+    <!-- Контейнер кубиков -->
+    <div class="cubes-wrapper" (mousedown)="onCubesWrapperMouseDown($event)">
+      @for (cube of cubes; track cube.id) {
+      <div class="cube-container" [style]="getCubeStyle($index)">
+        <div
+          class="cube-3d"
+          [style]="getCube3DStyle($index)"
+          (mousedown)="onCubeMouseDown($event, $index)"
+        >
+          @for (face of [0, 1, 2, 3, 4, 5]; track face) {
+          <div
+            class="cube-face"
+            [style]="getCubeFaceStyle(face)"
+            [class.highlighted]="
+              highlightedCardId === cube.cards[face]?.id &&
+              $index === currentCubeIndex
+            "
+            [class.empty]="
+              !cube.cards[face]?.title ||
+              cube.cards[face]?.id?.startsWith('empty-')
+            "
+            (click)="onCubeFaceClick(cube.cards[face], $event)"
+          >
+            @if (cube.cards[face]?.title &&
+            !cube.cards[face]?.id?.startsWith('empty-')) {
+            <div
+              class="cube-face-content"
+              [style.background-color]="
+                getCardBackgroundColor(cube.cards[face])
+              "
+              [style.color]="getCardTextColor(cube.cards[face])"
+            >
+              <h3 class="cube-face-title">{{ cube.cards[face].title }}</h3>
+              <p-button
+                label="Перейти"
+                icon="pi pi-arrow-right"
+                (onClick)="
+                  navigateToCard(cube.cards[face]); $event.stopPropagation()
+                "
+                styleClass="p-button-sm"
+              ></p-button>
+            </div>
+            }
+          </div>
+          }
+        </div>
+      </div>
+      }
+    </div>
+
+    <!-- Стрелка вправо -->
+    @if (canNavigateNext()) {
+    <button
+      class="cube-nav-button cube-nav-right"
+      (click)="navigateToCube('next')"
+      [attr.aria-label]="'Следующий кубик'"
+    >
+      <i class="pi pi-chevron-right"></i>
+    </button>
     }
   </div>
   }
