@@ -28,6 +28,12 @@ import { TableLayoutUtil } from '../../utils/table-layout.util';
 
 export type ViewMode = 'canvas' | 'table' | 'list';
 
+// Константы для оптимизации
+const ANIMATION_DELAY_PER_CARD = 20;
+const SORT_ANIMATION_DURATION = 600;
+const CANVAS_INIT_DELAY = 50;
+const CANVAS_SETUP_DELAY = 10;
+
 @Component({
   selector: 'app-main-view',
   standalone: true,
@@ -49,6 +55,8 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   @ViewChild('canvasContainer', { static: false })
   canvasContainer!: ElementRef<HTMLDivElement>;
   @ViewChild('canvas', { static: false }) canvas!: ElementRef<HTMLDivElement>;
+  @ViewChild('searchInput', { static: false })
+  searchInput!: ElementRef<HTMLInputElement>;
 
   cards: Card[] = [];
   sortedCards: Card[] = []; // Отсортированные карточки для режима таблицы
@@ -74,6 +82,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   private originalCardPositions: Map<string, { x: number; y: number }> =
     new Map();
   private isCanvasInitialized = false;
+  private ctrlFHandler: ((event: KeyboardEvent) => void) | null = null;
 
   constructor(
     private cardService: CardService,
@@ -105,19 +114,67 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         if (this.canvas) {
           this.canvasService.applyTransform(this.canvas.nativeElement);
         }
-        this.cdr.detectChanges();
+        this.cdr.markForCheck();
       });
+
+    // Добавляем обработчик для Ctrl+F с capture для раннего перехвата
+    this.ctrlFHandler = (event: KeyboardEvent) => {
+      // Проверяем Ctrl+F или Cmd+F (keyCode 70 = 'f' или 'F')
+      const isCtrlF =
+        (event.ctrlKey || event.metaKey) &&
+        (event.key === 'f' || event.key === 'F' || event.keyCode === 70);
+
+      if (isCtrlF) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        event.cancelBubble = true;
+        this.focusSearchInput();
+      }
+    };
+
+    // Добавляем на window, document и body с capture для максимального приоритета
+    window.addEventListener('keydown', this.ctrlFHandler, {
+      capture: true,
+      passive: false,
+    });
+    document.addEventListener('keydown', this.ctrlFHandler, {
+      capture: true,
+      passive: false,
+    });
+    if (document.body) {
+      document.body.addEventListener('keydown', this.ctrlFHandler, {
+        capture: true,
+        passive: false,
+      });
+    }
   }
 
   ngAfterViewInit(): void {
-    // Даем время для полной инициализации перед setup
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       this.setupCanvas();
-    }, 0);
+    });
   }
 
   ngOnDestroy(): void {
     this.cleanupCanvas();
+
+    // Удаляем обработчик Ctrl+F
+    if (this.ctrlFHandler) {
+      window.removeEventListener('keydown', this.ctrlFHandler, {
+        capture: true,
+      });
+      document.removeEventListener('keydown', this.ctrlFHandler, {
+        capture: true,
+      });
+      if (document.body) {
+        document.body.removeEventListener('keydown', this.ctrlFHandler, {
+          capture: true,
+        });
+      }
+      this.ctrlFHandler = null;
+    }
+
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -132,8 +189,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       return;
     }
 
-    const container = this.canvasContainer.nativeElement;
-    this.initializeCanvasHandlers(container);
+    this.initializeCanvasHandlers(this.canvasContainer.nativeElement);
   }
 
   private initializeCanvasHandlers(container: HTMLElement): void {
@@ -164,45 +220,23 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
     const handleMouseMove = (e: MouseEvent) => {
       const state = this.canvasService.state;
+      const dragState = this.dragDropService.state;
 
       // Обновляем координаты мыши только если не происходит панорамирование
-      // чтобы избежать конфликтов при вычислении координат
-      if (!state.isPanning && !this.dragDropService.state.isDragging) {
+      if (!state.isPanning && !dragState.isDragging) {
         requestAnimationFrame(() => {
           this.updateMouseCoordinates(e);
         });
       }
 
       // Обновляем panOffset только при активном панорамировании
-      if (state.isPanning && !this.dragDropService.state.isDragging) {
-        const panOffset = {
-          x: e.clientX - this.panStart.x,
-          y: e.clientY - this.panStart.y,
-        };
-        this.canvasService.setPanOffset(panOffset.x, panOffset.y);
-        // Применяем transform сразу после обновления
-        if (this.canvas) {
-          this.canvasService.applyTransform(this.canvas.nativeElement);
-        }
+      if (state.isPanning && !dragState.isDragging) {
+        this.updatePanOffset(e.clientX, e.clientY);
       }
 
       // Обновляем позицию при перетаскивании
-      if (this.dragDropService.state.isDragging && this.canvas) {
-        const canvasRect = this.canvas.nativeElement.getBoundingClientRect();
-        const position = this.dragDropService.updateDrag(
-          e.clientX,
-          e.clientY,
-          canvasRect,
-          (value) => this.dragDropService.snapToGrid(value)
-        );
-
-        if (position) {
-          this.cardService.updateCardPosition(
-            this.dragDropService.state.draggedCard!.id,
-            position.x,
-            position.y
-          );
-        }
+      if (dragState.isDragging && this.canvas && dragState.draggedCard) {
+        this.updateDragPosition(e);
       }
     };
 
@@ -218,8 +252,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     };
 
     const handleMouseLeave = () => {
-      this.mouseCoordinates = null;
-      this.cdr.detectChanges();
+      this.setMouseCoordinates(null);
     };
 
     const handleWheel = (e: WheelEvent) => {
@@ -263,7 +296,6 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
     const handleDocumentMouseMoveForCoords = (e: MouseEvent) => {
       if (this.viewMode === 'canvas' && this.canvasContainer && this.canvas) {
-        // Используем requestAnimationFrame для плавного обновления
         requestAnimationFrame(() => {
           this.updateMouseCoordinates(e);
         });
@@ -297,8 +329,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
   private updateMouseCoordinates(event: MouseEvent): void {
     if (!this.canvasContainer || !this.canvas) {
-      this.mouseCoordinates = null;
-      this.cdr.detectChanges();
+      this.setMouseCoordinates(null);
       return;
     }
 
@@ -323,8 +354,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       event.clientY <= containerRect.bottom;
 
     if (!isInsideContainer) {
-      this.mouseCoordinates = null;
-      this.cdr.detectChanges();
+      this.setMouseCoordinates(null);
       return;
     }
 
@@ -338,14 +368,53 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     const snappedX = this.dragDropService.snapToGrid(coords.x);
     const snappedY = this.dragDropService.snapToGrid(coords.y);
 
-    // Обновляем координаты только если они изменились, чтобы избежать лишних обновлений
+    // Обновляем координаты только если они изменились
     if (
       !this.mouseCoordinates ||
       this.mouseCoordinates.x !== snappedX ||
       this.mouseCoordinates.y !== snappedY
     ) {
-      this.mouseCoordinates = { x: snappedX, y: snappedY };
-      this.cdr.detectChanges();
+      this.setMouseCoordinates({ x: snappedX, y: snappedY });
+    }
+  }
+
+  private setMouseCoordinates(coords: { x: number; y: number } | null): void {
+    this.mouseCoordinates = coords;
+    this.cdr.markForCheck();
+  }
+
+  private updatePanOffset(clientX: number, clientY: number): void {
+    const panOffset = {
+      x: clientX - this.panStart.x,
+      y: clientY - this.panStart.y,
+    };
+    this.canvasService.setPanOffset(panOffset.x, panOffset.y);
+    if (this.canvas) {
+      this.canvasService.applyTransform(this.canvas.nativeElement);
+    }
+  }
+
+  private updateDragPosition(event: MouseEvent): void {
+    if (!this.canvas) return;
+
+    const canvasRect = this.canvas.nativeElement.getBoundingClientRect();
+    const dragState = this.dragDropService.state;
+
+    if (!dragState.draggedCard) return;
+
+    const position = this.dragDropService.updateDrag(
+      event.clientX,
+      event.clientY,
+      canvasRect,
+      (value) => this.dragDropService.snapToGrid(value)
+    );
+
+    if (position) {
+      this.cardService.updateCardPosition(
+        dragState.draggedCard.id,
+        position.x,
+        position.y
+      );
     }
   }
 
@@ -433,15 +502,14 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         // Даем время для рендеринга перед инициализацией
         setTimeout(() => {
           this.initializeCanvasPosition();
-          // Даем еще немного времени после инициализации перед setup
           setTimeout(() => {
             this.setupCanvas();
-          }, 10);
-        }, 50);
+          }, CANVAS_SETUP_DELAY);
+        }, CANVAS_INIT_DELAY);
       } else {
-        setTimeout(() => {
+        requestAnimationFrame(() => {
           this.setupCanvas();
-        }, 0);
+        });
       }
     }
 
@@ -456,49 +524,41 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private initializeCanvasPosition(): void {
-    // Ждем, пока контейнер будет готов
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       const container = this.canvasContainer?.nativeElement;
-      if (container) {
-        // Используем offsetWidth/offsetHeight для более точного вычисления размеров
-        const containerWidth = container.offsetWidth || container.clientWidth;
-        const containerHeight =
-          container.offsetHeight || container.clientHeight;
-
-        if (containerWidth > 0 && containerHeight > 0) {
-          const centerX = containerWidth / 2;
-          const centerY = containerHeight / 2;
-
-          // Убеждаемся, что isPanning сброшен
-          this.canvasService.setPanning(false);
-
-          // Сбрасываем panStart
-          this.panStart = { x: 0, y: 0 };
-
-          // Устанавливаем panOffset в центр
-          this.canvasService.setPanOffset(centerX, centerY);
-
-          // Применяем transform сразу
-          if (this.canvas) {
-            this.canvasService.applyTransform(this.canvas.nativeElement);
-          }
-
-          // Помечаем canvas как инициализированный сразу после установки panOffset
-          this.isCanvasInitialized = true;
-
-          // Координаты мыши обновятся автоматически при следующем движении мыши
-        } else {
-          // Если размеры еще не готовы, пробуем еще раз
-          requestAnimationFrame(() => {
-            this.initializeCanvasPosition();
-          });
-        }
-      } else {
+      if (!container) {
         this.canvasService.setPanOffset(0, 0);
         this.isCanvasInitialized = true;
+        this.canvasService.setScale(CANVAS_CONSTANTS.DEFAULT_SCALE);
+        return;
       }
+
+      const containerWidth = container.offsetWidth || container.clientWidth;
+      const containerHeight = container.offsetHeight || container.clientHeight;
+
+      if (containerWidth > 0 && containerHeight > 0) {
+        const centerX = containerWidth / 2;
+        const centerY = containerHeight / 2;
+
+        this.canvasService.setPanning(false);
+        this.panStart = { x: 0, y: 0 };
+        this.canvasService.setPanOffset(centerX, centerY);
+
+        if (this.canvas) {
+          this.canvasService.applyTransform(this.canvas.nativeElement);
+        }
+
+        this.isCanvasInitialized = true;
+      } else {
+        // Если размеры еще не готовы, пробуем еще раз
+        requestAnimationFrame(() => {
+          this.initializeCanvasPosition();
+        });
+        return;
+      }
+
       this.canvasService.setScale(CANVAS_CONSTANTS.DEFAULT_SCALE);
-    }, 0);
+    });
   }
 
   private arrangeCardsInTable(): void {
@@ -506,13 +566,12 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       this.originalCardPositions.set(card.id, { x: card.x, y: card.y });
     });
     this.isTableLayoutMode = true;
-    // Если есть активная сортировка, применяем её
     if (this.sortOrder) {
       this.applySortingToCards();
     } else {
       this.sortedCards = [];
     }
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
   }
 
   private restoreOriginalCardPositions(): void {
@@ -532,7 +591,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
     // Сбрасываем сортировку
     this.sortOrder = null;
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
   }
 
   updateFilteredCards(): void {
@@ -577,15 +636,14 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
     // Обновляем отсортированный массив
     this.sortedCards = cardsToSort;
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
 
     // Выключаем флаг сортировки после завершения анимации
-    const animationDuration = 600; // Длительность анимации в мс
-    const maxDelay = cardsToSort.length * 20; // Максимальная задержка для последней карточки
+    const maxDelay = cardsToSort.length * ANIMATION_DELAY_PER_CARD;
     setTimeout(() => {
       this.isSorting = false;
-      this.cdr.detectChanges();
-    }, animationDuration + maxDelay);
+      this.cdr.markForCheck();
+    }, SORT_ANIMATION_DURATION + maxDelay);
   }
 
   onSearchInput(): void {
@@ -623,55 +681,84 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   private highlightCard(card: Card): void {
     this.highlightedCardId = card.id;
     this.isDimmed = true;
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
   }
 
   private clearHighlight(): void {
     this.highlightedCardId = null;
     this.isDimmed = false;
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
   }
 
   private centerOnCard(card: Card): void {
     const container = this.canvasContainer?.nativeElement;
-    if (container && this.canvas) {
-      // Используем offsetWidth/offsetHeight для более точного вычисления размеров
-      const containerWidth = container.offsetWidth;
-      const containerHeight = container.offsetHeight;
+    if (!container || !this.canvas) return;
 
-      // Получаем актуальную позицию карточки (с учетом режима таблицы)
-      let cardX = card.x;
-      let cardY = card.y;
+    const containerWidth = container.offsetWidth;
+    const containerHeight = container.offsetHeight;
 
-      if (this.isTableLayoutMode) {
-        const cardIndex = this.cards.findIndex((c) => c.id === card.id);
-        if (cardIndex !== -1) {
-          const tablePosition = TableLayoutUtil.getTableCardPosition(
-            cardIndex,
-            this.cards.length
-          );
-          cardX = tablePosition.x;
-          cardY = tablePosition.y;
+    // Получаем актуальную позицию карточки (с учетом режима таблицы)
+    const position = this.getCardPosition(card);
+    const cardCenterX = position.x + CARD_CONSTANTS.WIDTH / 2;
+    const cardCenterY = position.y + CARD_CONSTANTS.HEIGHT / 2;
+
+    this.canvasService.animateToPosition(
+      cardCenterX,
+      cardCenterY,
+      containerWidth,
+      containerHeight,
+      (x, y) => {
+        this.canvasService.setPanOffset(x, y);
+        if (this.canvas) {
+          this.canvasService.applyTransform(this.canvas.nativeElement);
         }
       }
+    );
+  }
 
-      // Учитываем размер карточки для центрирования (центр карточки, а не левый верхний угол)
-      const cardCenterX = cardX + CARD_CONSTANTS.WIDTH / 2;
-      const cardCenterY = cardY + CARD_CONSTANTS.HEIGHT / 2;
-
-      this.canvasService.animateToPosition(
-        cardCenterX,
-        cardCenterY,
-        containerWidth,
-        containerHeight,
-        (x, y) => {
-          this.canvasService.setPanOffset(x, y);
-          if (this.canvas) {
-            this.canvasService.applyTransform(this.canvas.nativeElement);
-          }
-        }
-      );
+  private getCardPosition(card: Card): { x: number; y: number } {
+    if (this.isTableLayoutMode) {
+      const cardIndex = this.cards.findIndex((c) => c.id === card.id);
+      if (cardIndex !== -1) {
+        return TableLayoutUtil.getTableCardPosition(
+          cardIndex,
+          this.cards.length
+        );
+      }
     }
+    return { x: card.x, y: card.y };
+  }
+
+  private getCardPositionForStyle(card: Card): { x: number; y: number } {
+    if (this.isTableLayoutMode) {
+      const cardsForPositioning =
+        this.sortedCards.length > 0 ? this.sortedCards : this.cards;
+      const cardIndex = cardsForPositioning.findIndex((c) => c.id === card.id);
+      if (cardIndex !== -1) {
+        return TableLayoutUtil.getTableCardPosition(
+          cardIndex,
+          cardsForPositioning.length
+        );
+      }
+    }
+    return { x: card.x, y: card.y };
+  }
+
+  private getSortTransitionDelay(card: Card): string {
+    if (
+      !this.isSorting ||
+      !this.isTableLayoutMode ||
+      this.sortedCards.length === 0
+    ) {
+      return '0s';
+    }
+
+    const sortedIndex = this.sortedCards.findIndex((c) => c.id === card.id);
+    if (sortedIndex === -1) {
+      return '0s';
+    }
+
+    return `${(sortedIndex * ANIMATION_DELAY_PER_CARD) / 1000}s`;
   }
 
   navigateToCard(card: Card): void {
@@ -705,23 +792,9 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     }
 
     // Вычисляем позицию карточки
-    let cardX = card.x;
-    let cardY = card.y;
-
-    if (this.isTableLayoutMode) {
-      // В режиме таблицы используем отсортированные карточки, если есть сортировка
-      const cardsForPositioning =
-        this.sortedCards.length > 0 ? this.sortedCards : this.cards;
-      const cardIndex = cardsForPositioning.findIndex((c) => c.id === card.id);
-      if (cardIndex !== -1) {
-        const tablePosition = TableLayoutUtil.getTableCardPosition(
-          cardIndex,
-          cardsForPositioning.length
-        );
-        cardX = tablePosition.x;
-        cardY = tablePosition.y;
-      }
-    }
+    const position = this.getCardPositionForStyle(card);
+    const cardX = position.x;
+    const cardY = position.y;
 
     // В режиме таблицы скрываем карточки, которые не соответствуют поисковому запросу
     const isFilteredOut =
@@ -730,18 +803,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       !this.filteredCards.some((c) => c.id === card.id);
 
     // Вычисляем задержку для каскадной анимации при сортировке
-    let transitionDelay = '0s';
-    if (
-      this.isSorting &&
-      this.isTableLayoutMode &&
-      this.sortedCards.length > 0
-    ) {
-      const sortedIndex = this.sortedCards.findIndex((c) => c.id === card.id);
-      if (sortedIndex !== -1) {
-        // Каждая карточка анимируется с небольшой задержкой для каскадного эффекта
-        transitionDelay = `${(sortedIndex * 20) / 1000}s`; // 20ms задержка между карточками
-      }
-    }
+    const transitionDelay = this.getSortTransitionDelay(card);
 
     return {
       position: 'absolute',
@@ -815,7 +877,7 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     const updatedCard = { ...card, color };
     this.cardService.updateCard(updatedCard);
     this.updateFilteredCards();
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
   }
 
   getCardTextColor(card: Card): string {
@@ -834,11 +896,11 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
     // Открываем/закрываем текущий
     this.colorPickerVisible[card.id] = !isVisible;
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
 
     // Закрываем при клике вне colorpicker
     if (this.colorPickerVisible[card.id]) {
-      setTimeout(() => {
+      requestAnimationFrame(() => {
         const clickHandler = (e: MouseEvent) => {
           const target = e.target as HTMLElement;
           if (
@@ -846,12 +908,14 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
             !target.closest(`[data-card-id="${card.id}"]`)
           ) {
             this.colorPickerVisible[card.id] = false;
-            this.cdr.detectChanges();
+            this.cdr.markForCheck();
             document.removeEventListener('click', clickHandler);
           }
         };
-        setTimeout(() => document.addEventListener('click', clickHandler), 0);
-      }, 0);
+        requestAnimationFrame(() => {
+          document.addEventListener('click', clickHandler);
+        });
+      });
     }
   }
 
@@ -897,25 +961,18 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
 
   private navigateWithArrows(key: string): void {
     const cardsToNavigate = this.getCardsForNavigation();
-    if (cardsToNavigate.length === 0) {
-      return;
-    }
+    if (cardsToNavigate.length === 0) return;
 
     // Если нет выделенной карточки, выбираем ближайшую к центру
     if (!this.selectedCardId) {
       const centerCard = this.findNearestCardToCenter(cardsToNavigate);
-      if (centerCard) {
-        this.selectCard(centerCard);
-      } else {
-        this.selectCard(cardsToNavigate[0]);
-      }
+      this.selectCard(centerCard || cardsToNavigate[0]);
       return;
     }
 
     const currentCard = cardsToNavigate.find(
       (c) => c.id === this.selectedCardId
     );
-
     if (!currentCard) {
       this.selectCard(cardsToNavigate[0]);
       return;
@@ -943,23 +1000,13 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       return;
     }
 
-    let newIndex = currentIndex;
     const cols = Math.ceil(Math.sqrt(cardsToNavigate.length * 1.5));
-
-    switch (key) {
-      case 'ArrowUp':
-        newIndex = Math.max(0, currentIndex - cols);
-        break;
-      case 'ArrowDown':
-        newIndex = Math.min(cardsToNavigate.length - 1, currentIndex + cols);
-        break;
-      case 'ArrowLeft':
-        newIndex = Math.max(0, currentIndex - 1);
-        break;
-      case 'ArrowRight':
-        newIndex = Math.min(cardsToNavigate.length - 1, currentIndex + 1);
-        break;
-    }
+    const newIndex = this.calculateNewTableIndex(
+      key,
+      currentIndex,
+      cols,
+      cardsToNavigate.length
+    );
 
     if (
       newIndex !== currentIndex &&
@@ -970,103 +1017,132 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     }
   }
 
+  private calculateNewTableIndex(
+    key: string,
+    currentIndex: number,
+    cols: number,
+    totalCards: number
+  ): number {
+    switch (key) {
+      case 'ArrowUp':
+        return Math.max(0, currentIndex - cols);
+      case 'ArrowDown':
+        return Math.min(totalCards - 1, currentIndex + cols);
+      case 'ArrowLeft':
+        return Math.max(0, currentIndex - 1);
+      case 'ArrowRight':
+        return Math.min(totalCards - 1, currentIndex + 1);
+      default:
+        return currentIndex;
+    }
+  }
+
   private navigateInCanvasMode(
     key: string,
     cardsToNavigate: Card[],
     currentCard: Card
   ): void {
-    // Находим ближайшую карточку в направлении стрелки на основе позиций
     const currentX = currentCard.x + CARD_CONSTANTS.WIDTH / 2;
     const currentY = currentCard.y + CARD_CONSTANTS.HEIGHT / 2;
 
     let nearestCard: Card | null = null;
     let minDistance = Infinity;
 
-    cardsToNavigate.forEach((card) => {
-      if (card.id === currentCard.id) {
-        return;
-      }
+    for (const card of cardsToNavigate) {
+      if (card.id === currentCard.id) continue;
 
       const cardX = card.x + CARD_CONSTANTS.WIDTH / 2;
       const cardY = card.y + CARD_CONSTANTS.HEIGHT / 2;
 
-      let isInDirection = false;
-      let distance = 0;
-
-      switch (key) {
-        case 'ArrowUp':
-          // Ищем карточку выше (меньше Y)
-          if (cardY < currentY) {
-            isInDirection = true;
-            const dx = Math.abs(cardX - currentX);
-            const dy = currentY - cardY;
-            distance = Math.sqrt(dx * dx + dy * dy);
-          }
-          break;
-        case 'ArrowDown':
-          // Ищем карточку ниже (больше Y)
-          if (cardY > currentY) {
-            isInDirection = true;
-            const dx = Math.abs(cardX - currentX);
-            const dy = cardY - currentY;
-            distance = Math.sqrt(dx * dx + dy * dy);
-          }
-          break;
-        case 'ArrowLeft':
-          // Ищем карточку слева (меньше X)
-          if (cardX < currentX) {
-            isInDirection = true;
-            const dx = currentX - cardX;
-            const dy = Math.abs(cardY - currentY);
-            distance = Math.sqrt(dx * dx + dy * dy);
-          }
-          break;
-        case 'ArrowRight':
-          // Ищем карточку справа (больше X)
-          if (cardX > currentX) {
-            isInDirection = true;
-            const dx = cardX - currentX;
-            const dy = Math.abs(cardY - currentY);
-            distance = Math.sqrt(dx * dx + dy * dy);
-          }
-          break;
-      }
-
-      if (isInDirection && distance < minDistance) {
-        minDistance = distance;
+      const directionCheck = this.checkDirection(
+        key,
+        cardX,
+        cardY,
+        currentX,
+        currentY
+      );
+      if (
+        directionCheck.isInDirection &&
+        directionCheck.distance < minDistance
+      ) {
+        minDistance = directionCheck.distance;
         nearestCard = card;
       }
-    });
+    }
 
     if (nearestCard) {
       this.selectCard(nearestCard);
     }
   }
 
-  private findNearestCardToCenter(cards: Card[]): Card | null {
-    if (cards.length === 0) {
-      return null;
+  private checkDirection(
+    key: string,
+    cardX: number,
+    cardY: number,
+    currentX: number,
+    currentY: number
+  ): { isInDirection: boolean; distance: number } {
+    let isInDirection = false;
+    let distance = 0;
+
+    switch (key) {
+      case 'ArrowUp':
+        if (cardY < currentY) {
+          isInDirection = true;
+          const dx = Math.abs(cardX - currentX);
+          const dy = currentY - cardY;
+          distance = Math.sqrt(dx * dx + dy * dy);
+        }
+        break;
+      case 'ArrowDown':
+        if (cardY > currentY) {
+          isInDirection = true;
+          const dx = Math.abs(cardX - currentX);
+          const dy = cardY - currentY;
+          distance = Math.sqrt(dx * dx + dy * dy);
+        }
+        break;
+      case 'ArrowLeft':
+        if (cardX < currentX) {
+          isInDirection = true;
+          const dx = currentX - cardX;
+          const dy = Math.abs(cardY - currentY);
+          distance = Math.sqrt(dx * dx + dy * dy);
+        }
+        break;
+      case 'ArrowRight':
+        if (cardX > currentX) {
+          isInDirection = true;
+          const dx = cardX - currentX;
+          const dy = Math.abs(cardY - currentY);
+          distance = Math.sqrt(dx * dx + dy * dy);
+        }
+        break;
     }
 
-    // Центр экрана в координатах canvas (примерно 0,0 после инициализации)
+    return { isInDirection, distance };
+  }
+
+  private findNearestCardToCenter(cards: Card[]): Card | null {
+    if (cards.length === 0) return null;
+
     const centerX = 0;
     const centerY = 0;
-
     let nearestCard: Card | null = null;
     let minDistance = Infinity;
 
-    cards.forEach((card) => {
+    for (const card of cards) {
       const cardX = card.x + CARD_CONSTANTS.WIDTH / 2;
       const cardY = card.y + CARD_CONSTANTS.HEIGHT / 2;
-      const distance = Math.sqrt(
-        Math.pow(cardX - centerX, 2) + Math.pow(cardY - centerY, 2)
-      );
+      const dx = cardX - centerX;
+      const dy = cardY - centerY;
+      const distance = Math.sqrt(dx * dx + dy * dy);
 
       if (distance < minDistance) {
         minDistance = distance;
         nearestCard = card;
       }
-    });
+    }
 
     return nearestCard;
   }
@@ -1085,6 +1161,32 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     this.highlightedCardId = card.id;
     this.isDimmed = true;
     this.centerOnCard(card);
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
+  }
+
+  private focusSearchInput(): void {
+    // Используем несколько попыток, так как ViewChild может быть еще не инициализирован
+    const tryFocus = () => {
+      if (this.searchInput?.nativeElement) {
+        const input = this.searchInput.nativeElement;
+        input.focus();
+        input.select();
+        return true;
+      }
+      return false;
+    };
+
+    // Пробуем сразу
+    if (!tryFocus()) {
+      // Если не получилось, пробуем через небольшую задержку
+      setTimeout(() => {
+        if (!tryFocus()) {
+          // Последняя попытка через requestAnimationFrame
+          requestAnimationFrame(() => {
+            tryFocus();
+          });
+        }
+      }, 10);
+    }
   }
 }
