@@ -1,5 +1,6 @@
 <div class="main-container">
   <!-- Поиск -->
+  @if (viewMode !== 'slot') {
   <div class="search-bar">
     <p-iconfield>
       <p-inputicon class="pi pi-search" />
@@ -15,6 +16,7 @@
       />
     </p-iconfield>
   </div>
+  }
 
   <!-- Кнопки переключения представлений и сортировки -->
   <div class="view-controls">
@@ -48,6 +50,12 @@
         [icon]="'pi pi-box'"
         (onClick)="setViewMode('cubes')"
         [class.active]="viewMode === 'cubes'"
+      ></p-button>
+      <p-button
+        [label]="'Слот'"
+        [icon]="'pi pi-circle-fill'"
+        (onClick)="setViewMode('slot')"
+        [class.active]="viewMode === 'slot'"
       ></p-button>
     </div>
     @if (isTableLayoutMode) {
@@ -248,6 +256,60 @@
       <i class="pi pi-chevron-right"></i>
     </button>
     }
+  </div>
+  }
+
+  <!-- Представление: Слот-машина -->
+  @if (viewMode === 'slot') {
+  <div class="slot-machine-container">
+    <div class="slot-machine-3d">
+      <!-- Корпус автомата -->
+      <div class="slot-machine-body">
+        <!-- Окна для каруселей -->
+        <div class="slot-reels-container">
+          @for (reel of slotMachineReels; track $index) {
+          <div class="slot-reel-window">
+            <div class="slot-reel" [style]="getReelStyle($index)">
+              @for (card of reel; track card.id + $index; let i = $index) {
+              <div
+                class="slot-card"
+                [class.stopped]="
+                  isReelStopped($index) && isCardVisible($index, i)
+                "
+                [class.spinning]="isReelSpinning[$index]"
+                [class.visible]="isCardVisible($index, i)"
+                (click)="onSlotCardClick(card, $index)"
+                [style.background-color]="getCardBackgroundColor(card)"
+                [style.color]="getCardTextColor(card)"
+              >
+                <div class="slot-card-content">
+                  <h3>{{ card.title }}</h3>
+                  <p-button
+                    label="Перейти"
+                    icon="pi pi-arrow-right"
+                    (onClick)="navigateToCard(card); $event.stopPropagation()"
+                    styleClass="p-button-sm"
+                  ></p-button>
+                </div>
+              </div>
+              }
+            </div>
+          </div>
+          }
+        </div>
+      </div>
+
+      <!-- Рычаг -->
+      <div class="slot-lever-container">
+        <div
+          class="slot-lever"
+          [style]="getLeverStyle()"
+          (mousedown)="onLeverMouseDown($event)"
+        >
+          <div class="lever-handle"></div>
+        </div>
+      </div>
+    </div>
   </div>
   }
 

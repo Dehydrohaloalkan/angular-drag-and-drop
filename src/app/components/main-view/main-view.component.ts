@@ -26,7 +26,13 @@ import { CANVAS_CONSTANTS, CARD_CONSTANTS } from '../../utils/canvas.constants';
 import { ColorUtil } from '../../utils/color.util';
 import { TableLayoutUtil } from '../../utils/table-layout.util';
 
-export type ViewMode = 'canvas' | 'table' | 'list' | 'bubbles' | 'cubes';
+export type ViewMode =
+  | 'canvas'
+  | 'table'
+  | 'list'
+  | 'bubbles'
+  | 'cubes'
+  | 'slot';
 
 // Интерфейс для пузыря
 interface Bubble {
@@ -123,6 +129,14 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
   cubeSearchAnimation: { [cubeIndex: number]: boolean } = {};
   private cubeSearchTimeout: ReturnType<typeof setTimeout> | null = null;
   private cubeRotationInterval: ReturnType<typeof setInterval> | null = null;
+
+  // Режим слот-машины
+  slotMachineReels: Card[][] = [[], [], []]; // 3 карусели
+  reelPositions: number[] = [0, 0, 0]; // Позиции каруселей (в карточках)
+  isReelSpinning: boolean[] = [false, false, false]; // Состояние вращения каждой карусели
+  leverPosition: number = 0; // Позиция рычага (0 = вверху, 1 = внизу)
+  isLeverPulling: boolean = false; // Тянется ли рычаг
+  private reelSpinIntervals: ReturnType<typeof setInterval>[] = [];
 
   private destroy$ = new Subject<void>();
   private panHandlers: { remove: () => void } | null = null;
@@ -226,6 +240,10 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
     this.cleanupCanvas();
     this.stopBubbleAnimation();
     this.stopCubeSearchRotation();
+
+    // Останавливаем карусели слот-машины
+    this.reelSpinIntervals.forEach((interval) => clearInterval(interval));
+    this.reelSpinIntervals = [];
 
     // Очищаем таймеры поиска кубиков
     if (this.cubeSearchTimeout) {
@@ -616,6 +634,16 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
       // Инициализируем кубики
       requestAnimationFrame(() => {
         this.initializeCubes();
+      });
+    } else if (mode === 'slot') {
+      this.stopBubbleAnimation();
+      this.stopCubeSearchRotation();
+      this.viewMode = mode;
+      this.mouseCoordinates = null;
+
+      // Инициализируем слот-машину
+      requestAnimationFrame(() => {
+        this.initializeSlotMachine();
       });
     } else {
       // При переключении с режима кубиков останавливаем вращение
@@ -2146,5 +2174,276 @@ export class MainViewComponent implements OnInit, OnDestroy, AfterViewInit {
         });
       }
     }
+  }
+
+  // ========== Методы для режима слот-машины ==========
+
+  private initializeSlotMachine(): void {
+    // Распределяем карточки по 3 каруселям
+    const allCards = [...this.cards];
+    this.slotMachineReels = [[], [], []];
+
+    // Распределяем карточки циклически по каруселям
+    allCards.forEach((card, index) => {
+      this.slotMachineReels[index % 3].push(card);
+    });
+
+    // Убеждаемся, что в каждой карусели достаточно карточек для плавного вращения
+    // Дублируем карточки для бесконечного эффекта
+    this.slotMachineReels.forEach((reel, reelIndex) => {
+      if (reel.length > 0) {
+        // Добавляем копии карточек для плавного вращения
+        const copies = [...reel, ...reel, ...reel];
+        this.slotMachineReels[reelIndex] = copies;
+      }
+    });
+
+    this.reelPositions = [0, 0, 0];
+    this.isReelSpinning = [false, false, false];
+    this.leverPosition = 0;
+    this.cdr.markForCheck();
+  }
+
+  onLeverMouseDown(event: MouseEvent): void {
+    if (this.viewMode !== 'slot' || this.isLeverPulling) return;
+
+    event.preventDefault();
+    this.isLeverPulling = true;
+    this.leverPosition = 0;
+
+    const leverElement =
+      (event.target as HTMLElement).closest('.slot-lever') ||
+      (event.target as HTMLElement).closest('.lever-handle');
+    if (!leverElement) return;
+
+    const leverContainer = leverElement.closest('.slot-lever-container');
+    if (!leverContainer) return;
+
+    const containerRect = leverContainer.getBoundingClientRect();
+    const leverStartY = containerRect.top; // Начальная позиция (верх контейнера, где находится верх рычага)
+    const leverMaxDistance = 300; // Максимальное расстояние, на которое можно потянуть рычаг
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!this.isLeverPulling) return;
+
+      // Вычисляем расстояние мыши от начальной позиции рычага
+      // Рычаг тянется сверху вниз (к пользователю)
+      const mouseY = e.clientY;
+      const distanceFromStart = mouseY - leverStartY;
+
+      // Ограничиваем позицию рычага от 0 до 1
+      // При движении мыши вниз (от верха) позиция увеличивается
+      this.leverPosition = Math.max(
+        0,
+        Math.min(1, distanceFromStart / leverMaxDistance)
+      );
+      this.cdr.markForCheck();
+    };
+
+    const onMouseUp = () => {
+      if (this.leverPosition >= 0.7) {
+        // Если рычаг протянут достаточно далеко, запускаем карусели
+        this.pullLever();
+      } else {
+        // Возвращаем рычаг в исходное положение
+        this.returnLever();
+      }
+
+      this.isLeverPulling = false;
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  }
+
+  private pullLever(): void {
+    // Запускаем все карусели
+    this.isReelSpinning = [true, true, true];
+    this.leverPosition = 1;
+
+    // Останавливаем карусели по очереди слева направо
+    // Каждая карусель делает несколько полных оборотов перед остановкой
+    const stopDelays = [2000, 3500, 5000]; // Задержки остановки в мс
+
+    stopDelays.forEach((delay, index) => {
+      setTimeout(() => {
+        this.stopReelAtVisibleCard(index);
+      }, delay);
+    });
+
+    // Запускаем вращение каруселей
+    this.startReelSpinning();
+
+    // Возвращаем рычаг через небольшую задержку
+    setTimeout(() => {
+      this.returnLever();
+    }, 500);
+  }
+
+  private returnLever(): void {
+    this.leverPosition = 0;
+    this.cdr.markForCheck();
+  }
+
+  private startReelSpinning(): void {
+    // Очищаем предыдущие интервалы
+    this.reelSpinIntervals.forEach((interval) => clearInterval(interval));
+    this.reelSpinIntervals = [];
+
+    // Запускаем вращение для каждой карусели
+    this.slotMachineReels.forEach((reel, reelIndex) => {
+      if (reel.length === 0) return;
+
+      const interval = setInterval(() => {
+        if (!this.isReelSpinning[reelIndex]) {
+          clearInterval(interval);
+          return;
+        }
+
+        // Увеличиваем позицию (прокручиваем вниз)
+        this.reelPositions[reelIndex] += 1;
+
+        // Если достигли конца, возвращаемся к началу (для бесконечного эффекта)
+        if (this.reelPositions[reelIndex] >= reel.length) {
+          this.reelPositions[reelIndex] = 0;
+        }
+
+        this.cdr.markForCheck();
+      }, 50); // Обновляем каждые 50мс для плавного вращения
+
+      this.reelSpinIntervals.push(interval);
+    });
+  }
+
+  private stopReel(reelIndex: number): void {
+    if (reelIndex < 0 || reelIndex >= this.isReelSpinning.length) return;
+
+    // Останавливаем карусель
+    this.isReelSpinning[reelIndex] = false;
+
+    // Убеждаемся, что позиция корректна (в пределах массива)
+    const reel = this.slotMachineReels[reelIndex];
+    if (reel && reel.length > 0) {
+      this.reelPositions[reelIndex] =
+        this.reelPositions[reelIndex] % reel.length;
+    }
+
+    this.cdr.markForCheck();
+  }
+
+  private stopReelAtVisibleCard(reelIndex: number): void {
+    if (reelIndex < 0 || reelIndex >= this.isReelSpinning.length) return;
+
+    const reel = this.slotMachineReels[reelIndex];
+    if (!reel || reel.length === 0) {
+      this.stopReel(reelIndex);
+      return;
+    }
+
+    // Вычисляем позицию так, чтобы видимая карточка была в центре окна
+    // Высота карточки 200px, окно показывает примерно 1 карточку в центре
+    // Останавливаем на текущей позиции, но убеждаемся, что она корректна
+    const currentPos = this.reelPositions[reelIndex];
+
+    // Нормализуем позицию
+    this.reelPositions[reelIndex] = currentPos % reel.length;
+
+    // Останавливаем карусель
+    this.isReelSpinning[reelIndex] = false;
+
+    this.cdr.markForCheck();
+  }
+
+  getReelStyle(reelIndex: number): any {
+    if (reelIndex < 0 || reelIndex >= this.slotMachineReels.length) {
+      return { display: 'none' };
+    }
+
+    const reel = this.slotMachineReels[reelIndex];
+    if (reel.length === 0) {
+      return { display: 'none' };
+    }
+
+    const cardHeight = 200; // Высота карточки в карусели
+    const cardMargin = 5; // Отступ между карточками
+    const totalCardHeight = cardHeight + cardMargin * 2;
+
+    // Вычисляем смещение: каждая карточка смещает на totalCardHeight
+    // Центрируем первую карточку в окне (окно 500px, карточка 200px, центр на 250px)
+    const windowCenter = 250;
+    const cardCenter = cardHeight / 2;
+    const initialOffset = windowCenter - cardCenter;
+    const offset =
+      -(this.reelPositions[reelIndex] * totalCardHeight) + initialOffset;
+
+    const isSpinning = this.isReelSpinning[reelIndex];
+
+    return {
+      transform: `translateY(${offset}px)`,
+      transition: isSpinning ? 'none' : 'transform 0.5s ease-out',
+    };
+  }
+
+  getLeverStyle(): any {
+    const maxRotation = 50; // Максимальный угол поворота рычага в градусах
+    // Отрицательный поворот, чтобы верх тянулся вниз (нижний конец закреплен)
+    const rotation = -this.leverPosition * maxRotation;
+
+    // Рычаг поворачивается по оси X (верх тянется вниз, низ закреплен)
+    // Добавляем небольшое смещение вперед для реалистичного 3D эффекта
+    const forwardOffset = this.leverPosition * 35; // Смещение вперед в пикселях
+    const zRotation = this.leverPosition * 2; // Небольшой поворот по Z для естественности
+
+    return {
+      transform: `rotateX(${rotation}deg) rotateZ(${zRotation}deg) translateZ(${forwardOffset}px)`,
+      transition: this.isLeverPulling
+        ? 'none'
+        : 'transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1)',
+      transformStyle: 'preserve-3d',
+    };
+  }
+
+  onSlotCardClick(card: Card, reelIndex: number): void {
+    // Можно кликать только на остановленные карточки
+    if (this.isReelSpinning[reelIndex]) return;
+    this.navigateToCard(card);
+  }
+
+  isReelStopped(reelIndex: number): boolean {
+    return !this.isReelSpinning[reelIndex];
+  }
+
+  getVisibleCardForReel(reelIndex: number): Card | null {
+    if (reelIndex < 0 || reelIndex >= this.slotMachineReels.length) {
+      return null;
+    }
+
+    const reel = this.slotMachineReels[reelIndex];
+    if (reel.length === 0) {
+      return null;
+    }
+
+    const position = this.reelPositions[reelIndex] % reel.length;
+    return reel[position] || null;
+  }
+
+  isCardVisible(reelIndex: number, cardIndex: number): boolean {
+    if (reelIndex < 0 || reelIndex >= this.slotMachineReels.length) {
+      return false;
+    }
+
+    const reel = this.slotMachineReels[reelIndex];
+    if (reel.length === 0) {
+      return false;
+    }
+
+    // Вычисляем видимую позицию с учетом текущей позиции карусели
+    const currentPosition = this.reelPositions[reelIndex];
+    const visiblePosition = currentPosition % reel.length;
+
+    // Карточка видима, если она на текущей позиции
+    return cardIndex === visiblePosition;
   }
 }
